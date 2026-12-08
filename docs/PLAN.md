@@ -118,7 +118,7 @@ Browser ──HTTPS──> CloudFront ── security headers, www → apex redi
    │                                                                   └──> DynamoDB, S3 photos/
    └── Google Maps JavaScript API + Places API (New)   (browser key, website-restricted)
 
-EventBridge Scheduler (weekly) ──> Lambda `geocode-refresh` ──> Geocoding API, DynamoDB
+EventBridge Scheduler (daily) ──> Lambda `geocode-refresh` ──> Geocoding API, DynamoDB
 ```
 
 Main choices:
@@ -143,8 +143,8 @@ Request flows:
 - **Photo:** `POST /api/displays/{placeId}/photos` returns presigned POST targets. The browser uploads a
   JPEG to `uploads/`, the S3 event starts the processor, which re-encodes, strips metadata and screens the
   photo; approved photos go to `photos/`. The uploader never waits for screening.
-- **Refresh:** a weekly job looks up again any display whose coordinates are older than 25 days (Google's
-  30-day rule, §8.3).
+- **Refresh:** a daily job looks up again any display whose coordinates are older than 25 days (Google's
+  30-day rule, §8.3), past seasons and hidden displays included.
 
 ## 5. Frontend
 
@@ -464,18 +464,42 @@ built (§15).
 
 ### 7.3 `geocode-refresh`
 
-- **Trigger:** EventBridge Scheduler, weekly.
-- **Size:** 256 MB, 300 s timeout, reserved concurrency 1.
+- **Trigger:** EventBridge Scheduler, **daily**. A display is refreshed once its coordinates are older than
+  25 days, so with a daily run none gets older than 26. A weekly run could let them reach 32 days (25 + 7),
+  past Google's 30-day limit (§8.3).
+- **Size:** 256 MB, 300 s timeout. Reserved concurrency 1 once the account's Lambda quota allows; until then
+  none, as for `api` (§7.1).
 - **Environment:** `TABLE_NAME`, `GOOGLE_SECRET_ID`, `MAX_COORD_AGE_DAYS` (25), `ALERT_TOPIC_ARN`,
-  `LOG_LEVEL`.
-- **Permissions:** `dynamodb:Scan/UpdateItem` on the table; read the Google secret; `sns:Publish`.
-- **Behaviour:**
-  - Looks up by place ID every display whose `geocodedAt` is older than 25 days, and updates `lat`, `lng`
-    and `geocodedAt`.
-  - If Google answers `NOT_FOUND` (a retired place ID), the display is set to `hidden` and the owner is
-    notified.
-  - Logs counts; a failure raises an alarm.
-  - Size: about 300 displays per season means a few hundred calls a month, well under the Geocoding daily cap.
+  `LOG_LEVEL`. The first season comes from the packaged `shared/settings.json`.
+- **Permissions:** `dynamodb:Query/UpdateItem` on the table; read the Google secret; `sns:Publish`.
+- **Which displays:** every display that stores coordinates: past seasons and hidden displays included,
+  because the 30-day rule covers every stored coordinate, not just what the map shows.
+  - Read with one Query per season partition (`SEASON#<yyyy>`, `begins_with(SK, "DISPLAY#")`), from the first
+    season to the current one, keeping display items only (notes share the prefix).
+  - Never a Scan, so the job never reads rate counters, reports or notes it doesn't need.
+- **What Google's answer does**, for each display whose `geocodedAt` is older than `MAX_COORD_AGE_DAYS`
+  (looked up by place ID):
+  - `OK`, same place ID: `lat`, `lng` and `geocodedAt` are updated.
+  - `OK`, a different place ID (Google re-issued it): the display keeps its original ID, which is its table
+    key, and gets the new coordinates; the owner is emailed both IDs. Moving a display and its notes to a new
+    key is left until it's ever needed, since it's rare at this scale.
+  - `NOT_FOUND` (a retired place ID): the display is set to `hidden` and its coordinates are removed, since
+    they can no longer be refreshed; the owner is emailed. A hidden display may therefore have no
+    coordinates. The API never returns hidden displays, so only the store and the CLI see this.
+  - Anything else (`ZERO_RESULTS`, `INVALID_REQUEST`, quota or key errors, an outage): nothing changes, the
+    display counts as failed, and the run ends with an error so the alarm fires. It's tried again the next
+    day; the 25-day threshold leaves 5 daily retries before the 30-day limit.
+  - `google_geocode.py` reports `NOT_FOUND` separately for this job; the API routes keep treating it as "no
+    match".
+- **Reporting:** logs counts per run (checked, refreshed, place ID changed, retired, failed); emits
+  `CoordsRefreshed`, and `RefreshSucceeded` when a run finishes with no failures.
+- **Alarms:**
+  - any error in a run (Lambda `Errors` ≥1);
+  - no `RefreshSucceeded` in a day, with missing data treated as breaching. This catches a job that stopped
+    without erroring, such as a disabled schedule, which is the real risk to the 30-day rule.
+- **Size:** about 300 displays per season, each looked up about once every 26 days: a few hundred calls a
+  month per season with stored coordinates, well under the Geocoding daily cap. Past seasons add to this
+  every year.
 
 ### 7.4 Owner CLI (not a Lambda)
 
@@ -538,7 +562,8 @@ From the Geocoding API policies (checked 2026-12-07, https://developers.google.c
 
 - **Place IDs** may be stored indefinitely, so they are the display key.
 - **Latitude and longitude** may be cached for at most 30 consecutive days, so each display has
-  `geocodedAt` and the weekly refresh renews anything older than 25 days (§7.3).
+  `geocodedAt`. The daily refresh renews anything older than 25 days, and removes coordinates it can no longer
+  refresh, those of a retired place ID (§7.3).
 - **Other Google content**, such as formatted addresses, is not stored. Addresses are fetched live in the
   browser when shown; those in `/api/geocode` responses are temporary.
 - Showing the results on a Google map meets Google's attribution requirement.
@@ -724,11 +749,12 @@ scheduled job.
   30 days, because they contain raw IPs; Lambda logs 90 days.
 - **Metrics** (CloudWatch embedded metric format): `DisplaysCreated`, `NotesCreated`, `PhotosUploaded`,
   `PhotosApproved`, `PhotosRejected`, `PhotosReview`, `RateLimited`, `GoogleErrors`, `ScreeningErrors`,
-  `CoordsRefreshed`.
+  `CoordsRefreshed`, `RefreshSucceeded`.
 - **Alarms** (SNS email):
   - `api` errors ≥3 in 5 minutes (at launch);
   - API 5xx ≥5 in 5 minutes;
   - any processor or refresh-job error;
+  - no successful refresh run in a day (§7.3);
   - any Lambda throttle;
   - `GoogleErrors` ≥5 in 15 minutes;
   - `ScreeningErrors` ≥3 in an hour.
