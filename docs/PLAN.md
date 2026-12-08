@@ -96,8 +96,9 @@ and `~/projects/LightsServer-master` (a Flask API). This version is provided by 
   month (next on 2027-01-03). Workspace `holiday-lights` holds this app's usage.
 - Workload identity (2026-12-08): AWS outbound web identity federation is on for the account (issuer
   `https://a1535fa1-7cc1-4f50-bc45-8751c619930a.tokens.sts.global.api.aws`). The Claude Console has that
-  issuer, service account `holiday-lights-dev` and rule `holiday-lights-dev-photo-processor` (§9). Prod's
-  service account and rule are not made yet.
+  issuer, service accounts `holiday-lights-dev` and `holiday-lights-prod`, and rules
+  `holiday-lights-dev-photo-processor` and `holiday-lights-prod-photo-processor` (§9); prod's were made on
+  2026-12-08 and use the same issuer.
 - Git repository initialised (branch `main`); project rules in `AGENTS.md`.
 
 Branding source: `~/360-balanced-living/ghl` (README section "Brand palette (2026-06 rebrand)",
@@ -1106,22 +1107,23 @@ yes, even under an approval override, and each reports its tokens and cost.
     is 2027-01-01 if launch is 2026-12-08;
   - the remaining alarms and metrics, the nearby-duplicate check, the block list and the full CLI;
   - the remaining unit tests; Lighthouse and accessibility checks.
-- **M3 — Photos:** *Status 2026-12-08: plan reviewed. Workload identity is set up for dev (§3.3); prod's
-  service account and rule follow when M3 heads to prod.*
-  - *Built on branch `m3-photos` and passing `scripts/check`. Deployed to dev on 2026-12-08 in
-    `screeningMode: manual`.*
+- **M3 — Photos:** *Status 2026-12-08: workload identity is set up for both stages (§3.3).*
+  - *Built on branch `m3-photos` and passing `scripts/check`. Dev runs `screeningMode: claude`; prod is
+    deployed in `manual`.*
   - *Checked on dev:*
     - *uploads from a desktop (a PNG, converted to JPEG in the browser), from an iPhone's camera, and an
       older iPhone library photo (HEIC);*
     - *the processor and Pillow layer sending each photo to review;*
     - *`scripts/moderate photos` and `approve` publishing through CloudFront's `/photos/*`;*
     - *the panel's gallery and caption, and the panel clearing "Checking…" by itself;*
-    - *the zoom control moved clear of "+ Add lights".*
+    - *the zoom control moved clear of "+ Add lights";*
+    - *Claude through Workload Identity: STS token, token exchange and Haiku 5.5 (about 3 s, ~1,600
+      input tokens). It rejected a photo of children with luggage and approved a decorated house with its
+      own caption.*
+  - *Checked on prod: an upload held for review in `manual` mode and approved with `scripts/moderate`.*
   - *Still to do:*
-    - *switch dev to `claude` and send one test photo (the first real Workload Identity call; paid, with
-      the owner's yes);*
     - *the side-by-side model run (§7.2);*
-    - *prod, with its own service account and rule.*
+    - *switch prod to `claude` and send one test photo (paid, with the owner's yes).*
   - presign route and the media bucket rules;
   - the Pillow layer and the processor, with the build target moved to `aarch64-manylinux_2_28` (§7.2);
   - Claude screening via Workload Identity (setup steps in §9), after the side-by-side model run (§7.2);
