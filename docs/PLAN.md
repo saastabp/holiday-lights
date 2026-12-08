@@ -59,8 +59,7 @@ and `~/projects/LightsServer-master` (a Flask API). This version is provided by 
 ### 3.2 Defects in the original that this version must not repeat
 
 1. Google Maps API key hard-coded in both repos, with the same key used in the browser and on the server.
-   This version uses new keys and keeps none in the repo (§10). The old key belongs to the old project, and
-   its owner should delete it.
+   This version uses new keys and keeps none in the repo (§10).
 2. Stored XSS: notes were concatenated into the popup's HTML. This version builds the DOM with `textContent`
    only and adds a CSP.
 3. Adding a place that already existed overwrote its note (files were named by place ID), and then the page
@@ -165,9 +164,12 @@ Request flows:
 - Header bar (navy) with the 360 Balanced Living nav logo (`360-balanced-living-logo-NAV-darkbg.svg`), the
   title "Kauaʻi Holiday Lights" and an info button.
 - Map filling the rest of the screen (`100dvh`). Centre (22.063879, -159.507757), zoom 10, the Map ID from
-  config with a **night style** attached to it in the Google Cloud console (no code change), tilt and
-  rotation off, panning limited to around Kauaʻi. Custom marker: our own tree SVG in brand gold and
-  terracotta (not the old emoji PNG).
+  config, tilt and rotation off, panning limited to around Kauaʻi. Custom marker: our own tree SVG in brand
+  gold and terracotta (not the old emoji PNG).
+- **Night map:** the Map ID's Dark slot holds the `holiday-lights-dark` style (its Light slot is Google's
+  default). The map is created with `colorScheme: DARK`, taken from `shared/settings.json`, so it is always
+  dark whatever the phone's own setting. Changing that value to `FOLLOW_SYSTEM` would let it follow the
+  device instead.
 - "Add lights" floating button (terracotta) that opens the add sheet.
 - Info panel, opened automatically on the first visit and from the info button afterwards:
   - intro text (below);
@@ -638,7 +640,6 @@ Re-check the terms before each season.
   limits are the API list and the daily caps. Test calls confirmed each key is refused outside its list.
 - Daily caps are set on the three APIs (starting points: Geocoding 500; Places (New) autocomplete and place
   details 2,000 each; Maps JS map loads 2,000), and a Google Cloud budget of $10/month sends alerts.
-- The old app's key, which is in the old repos and zips, must be deleted by the project that owns it.
 
 ### 10.4 Secrets and IAM
 
@@ -830,9 +831,8 @@ Tests that write data run in dev only and clean up with the CLI.
   - [x] Claude Console organization linked to the Max plan ($100/month API credits); workspace
     `holiday-lights`
   - [x] Git repository; `frontend/js/config.js` gitignored; project `AGENTS.md`
-  - [ ] Monthly spend limit on the `holiday-lights` workspace (for example $10–20)
-  - [ ] Night style created and attached to the Map ID
-  - [ ] Old app's Maps key deleted by the project that owns it
+  - [x] Monthly spend limit on the `holiday-lights` workspace
+  - [x] Night style `holiday-lights-dark` attached to the Map ID's Dark slot
 - **M1 — Launch** (as soon as possible; target within 24 hours of 2026-12-07):
   - stacks: `holiday-lights-artifacts`, `holiday-lights-dev`, then `holiday-lights-prod` with the apex and
     `www`: buckets, CloudFront with security headers and CSP, HTTP API, the `api` Lambda, table, SNS alerts,
@@ -891,7 +891,7 @@ Tests that write data run in dev only and clean up with the CLI.
 | Notes | Published immediately; reports remove them |
 | Past seasons | Kept and viewable |
 | Bot protection | Rate limits only; Turnstile or WAF only if abuse appears |
-| Map style | Night style on the Map ID |
+| Map style | `holiday-lights-dark` in the Map ID's Dark slot; map always created with `colorScheme: DARK` |
 | Detail view | Card and panel on phones, tooltip and side panel on desktop (§5.4) |
 | Launch | As soon as possible, without photos (M1); photos follow (M3) |
 
