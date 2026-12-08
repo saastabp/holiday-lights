@@ -10,6 +10,7 @@
   "appSecretId": "holiday-lights/prod/app",
   "logLevel": "INFO",
   "apiReservedConcurrency": 0,
+  "refreshReservedConcurrency": 0,
   "stageThrottle": { "rate": 20, "burst": 40 },
   "postThrottle": { "rate": 5, "burst": 10 },
   "rateLimitsPerHour": { "geocode": 30, "displays": 10, "notes": 20, "reports": 10 },

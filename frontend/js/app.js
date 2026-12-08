@@ -110,6 +110,13 @@ async function main() {
         mapView.upsert(result.display, { pending: true });
         select(mapView.find(result.display.placeId) ?? result.display);
       },
+      onShowExisting: (display) => {
+        // It may have been added since the last refresh, so make sure it has a marker.
+        if (!mapView.find(display.placeId)) {
+          mapView.upsert(display, { pending: true });
+        }
+        select(mapView.find(display.placeId) ?? display);
+      },
     });
     addButton.addEventListener('click', () => {
       details.hide();

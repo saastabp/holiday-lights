@@ -1,15 +1,18 @@
-"""Observability: correlation IDs on every log record, and paired entry/exit request logs."""
+"""Observability: correlation IDs on every log record, paired entry/exit request logs, and metrics."""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from enum import StrEnum
 
 CORRELATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 # Shown on log records written outside any request.
@@ -19,6 +22,9 @@ MS_PER_SECOND = 1000
 # bodies, which include secret values (Secrets Manager) and keys in URLs.
 QUIET_LOGGERS = ("boto3", "botocore", "urllib3")
 QUIET_LEVEL = logging.WARNING
+# Every metric has this one dimension, so dev and prod are counted apart.
+STAGE_DIMENSION = "Stage"
+COUNT_UNIT = "Count"
 
 _correlation_id: ContextVar[str] = ContextVar("correlation_id", default=NO_CORRELATION_ID)
 _factory_installed = False
@@ -158,6 +164,81 @@ def logged_request(
             correlation_id,
         )
         _correlation_id.reset(token)
+
+
+class Metric(StrEnum):
+    """Custom metrics (PLAN §11); the alarms in ``infra/stack.yaml`` use these names."""
+
+    DISPLAYS_CREATED = "DisplaysCreated"
+    NOTES_CREATED = "NotesCreated"
+    RATE_LIMITED = "RateLimited"
+    GOOGLE_ERRORS = "GoogleErrors"
+    COORDS_REFRESHED = "CoordsRefreshed"
+    REFRESH_SUCCEEDED = "RefreshSucceeded"
+
+
+def _write_stdout_line(line: str) -> None:
+    """Write one line to stdout, where Lambda passes JSON through for CloudWatch to read the metrics."""
+    sys.stdout.write(f"{line}\n")
+    sys.stdout.flush()
+
+
+class Metrics:
+    """Counts written as CloudWatch embedded metric format (EMF) lines, one line per count.
+
+    Lambda sends stdout to CloudWatch Logs unchanged, and CloudWatch turns each EMF line into a metric, so
+    counting needs no API call and no extra permission.
+
+    Parameters
+    ----------
+    namespace : str
+        CloudWatch namespace, from the ``METRICS_NAMESPACE`` environment variable.
+    stage : str
+        Deployment stage; the value of the ``Stage`` dimension.
+    write : Callable[[str], None], optional
+        Where each line goes; stdout by default, a list in tests.
+    clock : Callable[[], float], optional
+        Epoch seconds; injectable for tests.
+    """
+
+    def __init__(
+        self,
+        namespace: str,
+        stage: str,
+        write: Callable[[str], None] = _write_stdout_line,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._namespace = namespace
+        self._stage = stage
+        self._write = write
+        self._clock = clock
+
+    def count(self, metric: Metric, value: int = 1) -> None:
+        """Record a count, tagged with the current correlation ID.
+
+        Parameters
+        ----------
+        metric : Metric
+            What is counted.
+        value : int, optional
+            How many; 1 by default. A 0 is recorded too, so a graph shows the run happened.
+        """
+        record = {
+            "_aws": {
+                "Timestamp": round(self._clock() * MS_PER_SECOND),
+                "CloudWatchMetrics": [
+                    {
+                        "Namespace": self._namespace,
+                        "Dimensions": [[STAGE_DIMENSION]],
+                        "Metrics": [{"Name": metric.value, "Unit": COUNT_UNIT}],
+                    }
+                ],
+            },
+            STAGE_DIMENSION: self._stage,
+            metric.value: value,
+            "correlation_id": current_correlation_id(),
+        }
+        self._write(json.dumps(record, separators=(",", ":")))
 
 
 def elapsed_ms(started: float) -> int:

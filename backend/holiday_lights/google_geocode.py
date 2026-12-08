@@ -52,6 +52,14 @@ class GeocodeUnavailableError(Exception):
     """Google could not answer: network failure, quota, denied key or a malformed response."""
 
 
+class PlaceRetiredError(Exception):
+    """Google answered ``NOT_FOUND`` for a place ID: the ID is obsolete (Google's place ID guide)."""
+
+
+class PlaceLookupError(Exception):
+    """Google answered a stored place ID with neither a result nor ``NOT_FOUND``; nothing can be concluded."""
+
+
 @dataclass(frozen=True)
 class GeocodeResult:
     """One geocoding result. Only ``place_id`` may be stored long-term (Google terms, PLAN §8.3).
@@ -88,6 +96,14 @@ class Geocoder(Protocol):
 
     def by_location(self, lat: float, lng: float) -> list[GeocodeResult]:
         """Find addresses nearest a location."""
+        ...
+
+
+class PlaceRefresher(Protocol):
+    """The lookup the refresh job needs; the Google client and test fakes implement it."""
+
+    def refresh_place(self, place_id: str) -> GeocodeResult:
+        """Look up a stored place ID, telling a retired ID apart from every other answer."""
         ...
 
 
@@ -203,8 +219,51 @@ class GoogleGeocoder:
         """
         return self._lookup("location", {"latlng": f"{lat},{lng}", "result_type": REVERSE_RESULT_TYPES})
 
+    def refresh_place(self, place_id: str) -> GeocodeResult:
+        """Look up a stored place ID for the refresh job (PLAN §7.3).
+
+        Unlike ``by_place_id``, which treats every unmatched answer as "no match", this keeps ``NOT_FOUND``
+        (a retired ID) apart from the rest, because only ``NOT_FOUND`` justifies hiding the display.
+
+        Parameters
+        ----------
+        place_id : str
+            The stored place ID.
+
+        Returns
+        -------
+        GeocodeResult
+            Google's first result. Its ``place_id`` may differ from the one sent, if Google re-issued it.
+
+        Raises
+        ------
+        PlaceRetiredError
+            If Google answers ``NOT_FOUND``.
+        PlaceLookupError
+            If Google answers ``ZERO_RESULTS`` or ``INVALID_REQUEST``, or ``OK`` with no usable result.
+        GeocodeUnavailableError
+            If Google cannot answer (network, quota, denied key, malformed response).
+        """
+        status, results = self._request("place_id", {"place_id": place_id})
+        if status == GoogleStatus.OK and results:
+            return results[0]
+        if status == GoogleStatus.NOT_FOUND:
+            raise PlaceRetiredError(f"Geocoding API status {status} for a stored place ID")
+        if status in _NO_MATCH_STATUSES or status == GoogleStatus.OK:
+            raise PlaceLookupError(f"Geocoding API status {status} with {len(results)} usable results")
+        raise GeocodeUnavailableError(f"Geocoding API status {status}")
+
     def _lookup(self, mode: str, params: Mapping[str, str]) -> list[GeocodeResult]:
-        """Call the API and return parsed results; logs status and latency, never the key or URL."""
+        """Call the API and return its results; an unmatched lookup gives an empty list."""
+        status, results = self._request(mode, params)
+        if status == GoogleStatus.OK:
+            return results
+        if status in _NO_MATCH_STATUSES:
+            return []
+        raise GeocodeUnavailableError(f"Geocoding API status {status}")
+
+    def _request(self, mode: str, params: Mapping[str, str]) -> tuple[str, list[GeocodeResult]]:
+        """Call the API; return Google's status and parsed results. Logs status and latency, not the key."""
         fields = {**params, "language": LANGUAGE, "key": self._api_key()}
         started = time.perf_counter()
         try:
@@ -239,11 +298,7 @@ class GoogleGeocoder:
             len(results),
             elapsed_ms(started),
         )
-        if status == GoogleStatus.OK:
-            return results
-        if status in _NO_MATCH_STATUSES:
-            return []
-        raise GeocodeUnavailableError(f"Geocoding API status {status}")
+        return status, results
 
     @staticmethod
     def _parse_body(http_status: int, data: bytes) -> tuple[str, list[GeocodeResult]]:

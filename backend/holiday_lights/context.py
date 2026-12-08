@@ -1,4 +1,4 @@
-"""The ``api`` Lambda's shared dependencies, built once per container."""
+"""Each Lambda's shared dependencies, built once per container."""
 
 from __future__ import annotations
 
@@ -13,9 +13,16 @@ import urllib3
 from botocore.config import Config
 
 from holiday_lights.alerts import Alerts
-from holiday_lights.config import ApiConfig, load_api_config
+from holiday_lights.config import (
+    ApiConfig,
+    RefreshConfig,
+    RegionSettings,
+    load_api_config,
+    load_refresh_config,
+)
 from holiday_lights.errors import ApiError, ErrorCode
-from holiday_lights.google_geocode import Geocoder, GoogleGeocoder
+from holiday_lights.google_geocode import Geocoder, GoogleGeocoder, PlaceRefresher
+from holiday_lights.obs import Metrics
 from holiday_lights.rate_limit import RateLimiter, client_hash, client_key
 from holiday_lights.season import season_for
 from holiday_lights.secret_cache import SecretCache
@@ -60,6 +67,8 @@ class AppContext:
         Owner notices.
     secrets : SecretCache
         Secret values.
+    metrics : Metrics
+        Custom metrics.
     clock : Callable[[], datetime]
         Current time (UTC).
     """
@@ -70,6 +79,7 @@ class AppContext:
     rate_limiter: RateLimiter
     alerts: Alerts
     secrets: SecretCache
+    metrics: Metrics
     clock: Callable[[], datetime]
 
     def season_of(self, moment: datetime) -> int:
@@ -139,6 +149,39 @@ class AppContext:
         return hashed
 
 
+@dataclass(frozen=True)
+class RefreshContext:
+    """Everything the refresh job needs; tests build one with fakes.
+
+    Parameters
+    ----------
+    config : RefreshConfig
+        Configuration.
+    store : Store
+        Table access.
+    refresher : PlaceRefresher
+        Google place ID lookups.
+    alerts : Alerts
+        Owner notices.
+    metrics : Metrics
+        Custom metrics.
+    clock : Callable[[], datetime]
+        Current time (UTC).
+    """
+
+    config: RefreshConfig
+    store: Store
+    refresher: PlaceRefresher
+    alerts: Alerts
+    metrics: Metrics
+    clock: Callable[[], datetime]
+
+
+def _google_geocoder(secrets: SecretCache, secret_id: str, region: RegionSettings) -> GoogleGeocoder:
+    """Return the Geocoding client, reading the server key from the secret cache on each call."""
+    return GoogleGeocoder(urllib3.PoolManager(), lambda: secrets.field(secret_id, GOOGLE_KEY_FIELD), region)
+
+
 def build_api_context() -> AppContext:
     """Create the configuration and the shared AWS and HTTP clients for the ``api`` Lambda.
 
@@ -156,17 +199,39 @@ def build_api_context() -> AppContext:
     session = boto3.session.Session()
     secrets = SecretCache(session.client("secretsmanager", config=AWS_CLIENT_CONFIG))
     store = Store(session.client("dynamodb", config=AWS_CLIENT_CONFIG), config.table_name)
-    geocoder = GoogleGeocoder(
-        urllib3.PoolManager(),
-        lambda: secrets.field(config.google_secret_id, GOOGLE_KEY_FIELD),
-        config.shared.region,
-    )
     return AppContext(
         config=config,
         store=store,
-        geocoder=geocoder,
+        geocoder=_google_geocoder(secrets, config.google_secret_id, config.shared.region),
         rate_limiter=RateLimiter(store, config.rate_limits, utc_now),
         alerts=Alerts(session.client("sns", config=AWS_CLIENT_CONFIG), config.alert_topic_arn),
         secrets=secrets,
+        metrics=Metrics(config.metrics_namespace, config.stage),
+        clock=utc_now,
+    )
+
+
+def build_refresh_context() -> RefreshContext:
+    """Create the configuration and the shared AWS and HTTP clients for the ``geocode-refresh`` Lambda.
+
+    Returns
+    -------
+    RefreshContext
+        The context, reused across invocations of one container.
+
+    Raises
+    ------
+    holiday_lights.config.ConfigError
+        If the environment or the settings file is invalid.
+    """
+    config = load_refresh_config()
+    session = boto3.session.Session()
+    secrets = SecretCache(session.client("secretsmanager", config=AWS_CLIENT_CONFIG))
+    return RefreshContext(
+        config=config,
+        store=Store(session.client("dynamodb", config=AWS_CLIENT_CONFIG), config.table_name),
+        refresher=_google_geocoder(secrets, config.google_secret_id, config.shared.region),
+        alerts=Alerts(session.client("sns", config=AWS_CLIENT_CONFIG), config.alert_topic_arn),
+        metrics=Metrics(config.metrics_namespace, config.stage),
         clock=utc_now,
     )

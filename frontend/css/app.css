@@ -50,9 +50,12 @@ a {
   color: var(--terracotta);
 }
 
+/* Two tones, so the ring shows on every surface (WCAG 1.4.11 needs 3:1): navy on the cream and white sheets
+   (11:1), gold bands on the navy top bar and the dark map (5:1). Gold alone was 2.2:1 on cream. */
 :focus-visible {
-  outline: 3px solid var(--gold);
+  outline: 3px solid var(--navy);
   outline-offset: 2px;
+  box-shadow: 0 0 0 7px var(--gold);
 }
 
 /* ---------------------------------------------------------------- top bar */
@@ -216,6 +219,11 @@ a {
 
 .fab:hover {
   background: var(--terracotta-hover);
+}
+
+/* .fab's own shadow would replace the focus ring's gold band, which is what shows on the dark map. */
+.fab:focus-visible {
+  box-shadow: 0 0 0 7px var(--gold), var(--shadow);
 }
 
 .row {
@@ -445,10 +453,30 @@ fieldset {
   background: var(--cream);
 }
 
+/* The list's rounded corners clip anything drawn outside its items, so their ring goes inside. */
+.suggestion:focus-visible,
+.choice:focus-visible {
+  outline-offset: -3px;
+  box-shadow: none;
+}
+
 .confirm-address {
   margin: 0.25rem 0;
   color: var(--navy);
   font-weight: 700;
+}
+
+.nearby {
+  margin: 0.75rem 0;
+}
+
+.nearby h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.nearby .muted {
+  margin: 0.4rem 0 0;
 }
 
 .muted {

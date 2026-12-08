@@ -48,6 +48,7 @@ aws cloudformation deploy \
     "AppVersion=${APP_VERSION}" \
     "LogLevel=$(param "$STAGE" logLevel)" \
     "ApiReservedConcurrency=$(param "$STAGE" apiReservedConcurrency)" \
+    "RefreshReservedConcurrency=$(param "$STAGE" refreshReservedConcurrency)" \
     "StageThrottleRate=$(jq -er '.stageThrottle.rate' "$PARAMS")" \
     "StageThrottleBurst=$(jq -er '.stageThrottle.burst' "$PARAMS")" \
     "PostThrottleRate=$(jq -er '.postThrottle.rate' "$PARAMS")" \

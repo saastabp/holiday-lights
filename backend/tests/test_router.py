@@ -10,10 +10,11 @@ import boto3
 import pytest
 
 from holiday_lights.context import AppContext
-from holiday_lights.google_geocode import GeocodeUnavailableError
+from holiday_lights.google_geocode import GeocodeResult, GeocodeUnavailableError
 from holiday_lights.obs import configure_logging
+from holiday_lights.rate_limit import BLOCKED_MESSAGE, RATE_PREFIX, client_hash
 from holiday_lights.router import handle_api_event
-from holiday_lights.store import Visibility, display_sk
+from holiday_lights.store import Block, Visibility, display_sk
 from tests.conftest import (
     CLIENT_IP,
     IP_SALT,
@@ -22,11 +23,13 @@ from tests.conftest import (
     PLACE_ID,
     REGION,
     SERVER_KEY,
+    TABLE,
     Clock,
     FakeGeocoder,
     body_of,
     kauai_result,
     make_event,
+    metric_counts,
     oahu_result,
 )
 
@@ -98,7 +101,13 @@ class TestGeocode:
         response = call(ctx, "POST /api/geocode", body={"lat": 22.07, "lng": -159.32})
         assert body_of(response)["candidates"][0]["placeId"] == PLACE_ID
 
-    def test_google_outage_is_503(self, ctx, geocoder, monkeypatch):
+    def test_place_id(self, ctx, geocoder):
+        geocoder.by_place[PLACE_ID] = [kauai_result()]
+        response = call(ctx, "POST /api/geocode", body={"placeId": PLACE_ID})
+        assert [c["placeId"] for c in body_of(response)["candidates"]] == [PLACE_ID]
+        assert geocoder.calls == [("place_id", PLACE_ID)]
+
+    def test_google_outage_is_503_and_counted(self, ctx, geocoder, monkeypatch, metric_lines):
         def fail(address: str) -> list[object]:
             raise GeocodeUnavailableError("down")
 
@@ -106,6 +115,32 @@ class TestGeocode:
         response = call(ctx, "POST /api/geocode", body={"address": "Kuhio Hwy"})
         assert response["statusCode"] == 503
         assert body_of(response)["error"]["code"] == "upstream_unavailable"
+        assert metric_counts(metric_lines) == {"GoogleErrors": 1}
+
+    def test_nearby_displays_are_offered_per_candidate(self, ctx, geocoder):
+        add(ctx, geocoder)  # PLACE_ID at 22.07, -159.32
+        add(ctx, geocoder, "ChIJhiddenPlace001")
+        ctx.store.set_status(2026, display_sk("ChIJhiddenPlace001"), Visibility.HIDDEN)
+        close = GeocodeResult(OTHER_PLACE_ID, "Next door", 22.0701, -159.32, False)
+        far = GeocodeResult("ChIJfarAwayPlace01", "Far away", 22.2, -159.5, False)
+        same = kauai_result(PLACE_ID)
+        geocoder.by_text["Kuhio Hwy"] = [close, far, same]
+        candidates = body_of(call(ctx, "POST /api/geocode", body={"address": "Kuhio Hwy"}))["candidates"]
+        nearby = {c["placeId"]: c["nearby"] for c in candidates}
+        assert nearby[OTHER_PLACE_ID] == [
+            {
+                "placeId": PLACE_ID,
+                "lat": 22.07,
+                "lng": -159.32,
+                "noteCount": 1,
+                "photoCount": 0,
+                "summary": "Big tree",
+                "distanceM": 11,
+            }
+        ]
+        assert nearby["ChIJfarAwayPlace01"] == []
+        # A candidate that is itself on the map is not its own duplicate; hidden displays are never offered.
+        assert nearby[PLACE_ID] == []
 
 
 class TestDisplays:
@@ -134,9 +169,10 @@ class TestDisplays:
         assert [n["text"] for n in details["notes"]] == ["Big tree"]
         assert details["photos"] == []
 
-    def test_adding_an_existing_place_adds_the_note(self, ctx, geocoder):
+    def test_adding_an_existing_place_adds_the_note(self, ctx, geocoder, metric_lines):
         add(ctx, geocoder)
         again = add(ctx, geocoder, note="Even bigger this year")
+        assert metric_counts(metric_lines) == {"DisplaysCreated": 1, "NotesCreated": 2}
         assert again["statusCode"] == 200
         body = body_of(again)
         assert body["created"] is False
@@ -160,6 +196,13 @@ class TestDisplays:
         assert listed["displays"] == []
         assert call(ctx, "GET /api/displays/{placeId}", path={"placeId": PLACE_ID})["statusCode"] == 404
 
+    def test_a_retired_display_stays_off_the_map(self, ctx, geocoder, clock: Clock):
+        add(ctx, geocoder)
+        ctx.store.retire_display(2026, PLACE_ID, previous=clock.now)
+        assert body_of(call(ctx, "GET /api/displays"))["displays"] == []
+        assert call(ctx, "GET /api/displays/{placeId}", path={"placeId": PLACE_ID})["statusCode"] == 404
+        assert add(ctx, geocoder)["statusCode"] == 403
+
     def test_add_note_route(self, ctx, geocoder):
         route = "POST /api/displays/{placeId}/notes"
         missing = call(ctx, route, path={"placeId": PLACE_ID}, body={"text": "Hi"})
@@ -177,7 +220,7 @@ class TestDisplays:
         assert call(ctx, "GET /api/displays", query={"year": "1999"})["statusCode"] == 400
 
 
-def test_rate_limit_returns_429_with_retry_after(ctx, geocoder, caplog):
+def test_rate_limit_returns_429_with_retry_after(ctx, geocoder, caplog, metric_lines):
     caplog.set_level(logging.INFO)
     limit = ctx.config.rate_limits["displays"]
     for _ in range(limit):
@@ -186,6 +229,33 @@ def test_rate_limit_returns_429_with_retry_after(ctx, geocoder, caplog):
     assert response["statusCode"] == 429
     assert int(response["headers"]["retry-after"]) > 0
     assert "authz.rate_limit decision=denied" in caplog.text
+    assert metric_counts(metric_lines)["RateLimited"] == 1
+
+
+def test_a_blocked_client_cannot_write_but_can_read(ctx, geocoder, clock: Clock, caplog):
+    blocked = client_hash(IP_SALT, CLIENT_IP)
+    ctx.store.put_block(Block(blocked, "spam", clock.now))
+    caplog.set_level(logging.INFO)
+    report = {"placeId": PLACE_ID, "target": {"type": "display"}, "reason": "other"}
+    for response in (
+        add(ctx, geocoder),
+        call(ctx, "POST /api/displays/{placeId}/notes", path={"placeId": PLACE_ID}, body={"text": "Hi"}),
+        call(ctx, "POST /api/geocode", body={"address": "Kuhio Hwy"}),
+        call(ctx, "POST /api/reports", body=report),
+    ):
+        assert response["statusCode"] == 403
+        assert body_of(response)["error"]["message"] == BLOCKED_MESSAGE
+    assert "authz.block decision=denied reason=blocked" in caplog.text
+    assert geocoder.calls == []
+    assert call(ctx, "GET /api/displays")["statusCode"] == 200
+    counters = boto3.client("dynamodb", region_name=REGION).query(
+        TableName=TABLE,
+        KeyConditionExpression="PK = :pk",
+        ExpressionAttributeValues={":pk": {"S": f"{RATE_PREFIX}{blocked}"}},
+    )
+    assert counters["Items"] == []
+    ctx.store.delete_block(blocked)
+    assert add(ctx, geocoder)["statusCode"] == 201
 
 
 def test_ipv6_addresses_in_one_64_share_a_limit(ctx, geocoder):
@@ -210,14 +280,7 @@ def test_missing_viewer_address_is_forbidden(ctx):
     assert handle_api_event(ctx, event)["statusCode"] == 403
 
 
-def test_report_is_stored_and_emailed(ctx, geocoder):
-    sqs = boto3.client("sqs", region_name=REGION)
-    queue_url = sqs.create_queue(QueueName="alerts")["QueueUrl"]
-    attributes = sqs.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["QueueArn"])["Attributes"]
-    queue_arn = attributes["QueueArn"]
-    boto3.client("sns", region_name=REGION).subscribe(
-        TopicArn=ctx.config.alert_topic_arn, Protocol="sqs", Endpoint=queue_arn
-    )
+def test_report_is_stored_and_emailed(ctx, geocoder, alert_messages):
     response = call(
         ctx,
         "POST /api/reports",
@@ -225,9 +288,9 @@ def test_report_is_stored_and_emailed(ctx, geocoder):
     )
     assert response["statusCode"] == 202
     assert [r.reason for r in ctx.store.reports(2026)] == ["my_home"]
-    messages = sqs.receive_message(QueueUrl=queue_url).get("Messages", [])
+    messages = alert_messages()
     assert len(messages) == 1
-    assert "my_home" in messages[0]["Body"]
+    assert "my_home" in messages[0]
 
 
 class TestLogging:

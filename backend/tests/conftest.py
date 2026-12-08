@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +17,7 @@ from holiday_lights.alerts import Alerts
 from holiday_lights.config import ApiConfig, SharedSettings, load_shared_settings
 from holiday_lights.context import AppContext
 from holiday_lights.google_geocode import GeocodeResult
+from holiday_lights.obs import Metrics
 from holiday_lights.rate_limit import RateAction, RateLimiter
 from holiday_lights.secret_cache import SecretCache
 from holiday_lights.store import Store
@@ -33,6 +34,7 @@ CLIENT_IP = "203.0.113.7"
 PLACE_ID = "ChIJtestPlaceId0001"
 OTHER_PLACE_ID = "ChIJtestPlaceId0002"
 OAHU_PLACE_ID = "ChIJoahuPlaceId0001"
+METRICS_NAMESPACE = "HolidayLightsTest"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -53,11 +55,20 @@ class FakeGeocoder:
     by_place: dict[str, list[GeocodeResult]] = field(default_factory=dict)
     by_text: dict[str, list[GeocodeResult]] = field(default_factory=dict)
     nearest: list[GeocodeResult] = field(default_factory=list)
+    # For refresh_place: a result to return, or an exception to raise.
+    refreshed: dict[str, GeocodeResult | Exception] = field(default_factory=dict)
     calls: list[tuple[str, object]] = field(default_factory=list)
 
     def by_place_id(self, place_id: str) -> list[GeocodeResult]:
         self.calls.append(("place_id", place_id))
         return self.by_place.get(place_id, [])
+
+    def refresh_place(self, place_id: str) -> GeocodeResult:
+        self.calls.append(("refresh", place_id))
+        answer = self.refreshed[place_id]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def by_address(self, address: str) -> list[GeocodeResult]:
         self.calls.append(("address", address))
@@ -122,6 +133,39 @@ def topic_arn(aws: None) -> str:
 
 
 @pytest.fixture
+def alert_messages(topic_arn: str) -> Callable[[], list[str]]:
+    """Subscribe a queue to the alert topic; the returned function reads the message bodies sent so far."""
+    sqs = boto3.client("sqs", region_name=REGION)
+    queue_url = sqs.create_queue(QueueName="alerts")["QueueUrl"]
+    attributes = sqs.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["QueueArn"])["Attributes"]
+    boto3.client("sns", region_name=REGION).subscribe(
+        TopicArn=topic_arn, Protocol="sqs", Endpoint=attributes["QueueArn"]
+    )
+
+    def read() -> list[str]:
+        messages = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=10).get("Messages", [])
+        return [json.loads(message["Body"])["Message"] for message in messages]
+
+    return read
+
+
+@pytest.fixture
+def metric_lines() -> list[str]:
+    """The EMF lines the context's metrics write."""
+    return []
+
+
+def metric_counts(lines: list[str]) -> dict[str, int]:
+    """Sum the counts in EMF lines by metric name."""
+    totals: dict[str, int] = {}
+    for line in lines:
+        record = json.loads(line)
+        for metric in record["_aws"]["CloudWatchMetrics"][0]["Metrics"]:
+            totals[metric["Name"]] = totals.get(metric["Name"], 0) + record[metric["Name"]]
+    return totals
+
+
+@pytest.fixture
 def clock() -> Clock:
     return Clock()
 
@@ -141,7 +185,13 @@ RATE_LIMITS = {RateAction.GEOCODE: 30, RateAction.DISPLAYS: 10, RateAction.NOTES
 
 @pytest.fixture
 def ctx(
-    aws: None, store: Store, topic_arn: str, clock: Clock, geocoder: FakeGeocoder, shared: SharedSettings
+    aws: None,
+    store: Store,
+    topic_arn: str,
+    clock: Clock,
+    geocoder: FakeGeocoder,
+    shared: SharedSettings,
+    metric_lines: list[str],
 ) -> AppContext:
     config = ApiConfig(
         stage="test",
@@ -150,6 +200,7 @@ def ctx(
         google_secret_id=GOOGLE_SECRET,
         app_secret_id=APP_SECRET,
         alert_topic_arn=topic_arn,
+        metrics_namespace=METRICS_NAMESPACE,
         rate_limits=RATE_LIMITS,
         shared=shared,
     )
@@ -160,6 +211,7 @@ def ctx(
         rate_limiter=RateLimiter(store, RATE_LIMITS, clock),
         alerts=Alerts(boto3.client("sns", region_name=REGION), topic_arn),
         secrets=SecretCache(boto3.client("secretsmanager", region_name=REGION)),
+        metrics=Metrics(METRICS_NAMESPACE, "test", write=metric_lines.append),
         clock=clock,
     )
 

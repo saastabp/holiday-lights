@@ -13,7 +13,7 @@ from holiday_lights.config import ConfigError, SharedSettings, parse_rate_limits
 from holiday_lights.errors import ApiError, ErrorCode
 from holiday_lights.geo import Bounds, distance_m
 from holiday_lights.rate_limit import RateAction, client_hash
-from holiday_lights.routes.displays import summarize
+from holiday_lights.routes.shapes import summarize
 from holiday_lights.season import season_for
 from holiday_lights.validation import (
     ReportTargetType,

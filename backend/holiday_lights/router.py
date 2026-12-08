@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from holiday_lights.context import AppContext
 from holiday_lights.errors import ApiError, ErrorCode
 from holiday_lights.google_geocode import GeocodeUnavailableError
-from holiday_lights.obs import logged_request, resolve_correlation_id
+from holiday_lights.obs import Metric, logged_request, resolve_correlation_id
 from holiday_lights.routes.displays import add_display, add_note, get_display, list_displays
 from holiday_lights.routes.geocode import geocode
 from holiday_lights.routes.health import health
@@ -85,8 +85,11 @@ def _dispatch(ctx: AppContext, event: Mapping[str, object], correlation_id: str)
             raise ApiError(ErrorCode.NOT_FOUND, "Unknown route.")
         return to_event_response(route(ctx, request), correlation_id)
     except ApiError as exc:
+        if exc.code is ErrorCode.RATE_LIMITED:
+            ctx.metrics.count(Metric.RATE_LIMITED)
         return _error_response(exc, correlation_id)
     except GeocodeUnavailableError:
+        ctx.metrics.count(Metric.GOOGLE_ERRORS)
         return _error_response(
             ApiError(ErrorCode.UPSTREAM_UNAVAILABLE, "The map service didn't answer. Please try again."),
             correlation_id,

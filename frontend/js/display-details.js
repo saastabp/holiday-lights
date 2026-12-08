@@ -3,6 +3,7 @@
 
 import { api, describeError } from './api.js';
 import { byId, el } from './dom.js';
+import { notesLabel } from './format.js';
 import { directionsUrl } from './links.js';
 import { log } from './log.js';
 import { charsLeft, normalizeText } from './text.js';
@@ -25,18 +26,6 @@ const ADDRESS_FIELDS = ['formattedAddress'];
  * @property {(target: ReportTarget) => void} onReport
  * @property {(display: DisplaySummary) => void} onChanged Called after a note is added.
  */
-
-/**
- * "3 notes" / "1 note" / "No notes yet".
- * @param {number} count
- * @returns {string}
- */
-function notesLabel(count) {
-  if (count === 0) {
-    return 'No notes yet';
-  }
-  return count === 1 ? '1 note' : `${count} notes`;
-}
 
 /**
  * A short local date for a note.

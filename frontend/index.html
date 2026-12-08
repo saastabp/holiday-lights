@@ -67,6 +67,11 @@
       <section id="add-step-confirm" hidden>
         <p class="muted">The pin shows where the tree will go.</p>
         <p class="confirm-address" id="confirm-address"></p>
+        <div id="confirm-nearby" class="nearby" hidden>
+          <h3 id="nearby-title">Already on the map nearby. Is it one of these?</h3>
+          <ul id="nearby-list" class="choices" aria-labelledby="nearby-title"></ul>
+          <p class="muted">If not, add yours below.</p>
+        </div>
         <form id="confirm-form">
           <label for="add-note">Note (optional)</label>
           <textarea id="add-note" rows="3" placeholder="What makes these lights special?"></textarea>

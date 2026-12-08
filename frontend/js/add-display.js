@@ -3,6 +3,7 @@
 
 import { api, describeError } from './api.js';
 import { byId, el } from './dom.js';
+import { distanceLabel, notesLabel } from './format.js';
 import { contains } from './geo.js';
 import { log } from './log.js';
 import { charsLeft, normalizeText } from './text.js';
@@ -16,6 +17,8 @@ const LANGUAGE = 'en';
 
 /** @typedef {import('./api.js').Candidate} Candidate */
 /** @typedef {import('./api.js').AddResult} AddResult */
+/** @typedef {import('./api.js').DisplaySummary} DisplaySummary */
+/** @typedef {import('./api.js').NearbyDisplay} NearbyDisplay */
 /** @typedef {import('./config.js').Settings} Settings */
 /** @typedef {import('./map-view.js').MapView} MapView */
 /** @typedef {'find' | 'choose' | 'confirm'} Step */
@@ -26,6 +29,7 @@ const LANGUAGE = 'en';
  * @property {Settings} settings
  * @property {MapView} mapView
  * @property {(result: AddResult) => void} onAdded
+ * @property {(display: DisplaySummary) => void} onShowExisting The visitor says a nearby display is theirs.
  */
 
 export class AddFlow {
@@ -40,6 +44,8 @@ export class AddFlow {
     this.note = byId('add-note', HTMLTextAreaElement);
     this.counter = byId('add-counter', HTMLElement);
     this.submit = byId('confirm-submit', HTMLButtonElement);
+    this.nearby = byId('confirm-nearby', HTMLElement);
+    this.nearbyList = byId('nearby-list', HTMLUListElement);
     /** @type {Candidate | null} */
     this.chosen = null;
     /** @type {google.maps.places.AutocompleteSessionToken | null} */
@@ -325,8 +331,32 @@ export class AddFlow {
     this.chosen = candidate;
     byId('confirm-address', HTMLElement).textContent = candidate.address;
     this.options.mapView.showPreview(candidate.lat, candidate.lng);
+    this.renderNearby(candidate.nearby ?? []);
     this.showStep('confirm');
-    this.note.focus();
+    if (this.nearby.hidden) {
+      this.note.focus();
+    } else {
+      this.nearbyList.querySelector('button')?.focus();
+    }
+  }
+
+  /**
+   * Offer the displays already on the map nearby, so the visitor can open one instead of adding a duplicate.
+   * @param {NearbyDisplay[]} displays
+   */
+  renderNearby(displays) {
+    this.nearbyList.replaceChildren(
+      ...displays.map((display) => {
+        const label = `${display.summary ?? notesLabel(display.noteCount)} · ${distanceLabel(display.distanceM)}`;
+        const button = el('button', { className: 'choice', text: label, attrs: { type: 'button' } });
+        button.addEventListener('click', () => {
+          this.close();
+          this.options.onShowExisting(display);
+        });
+        return el('li', {}, [button]);
+      }),
+    );
+    this.nearby.hidden = displays.length === 0;
   }
 
   updateCounter() {

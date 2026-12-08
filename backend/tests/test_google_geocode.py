@@ -12,7 +12,12 @@ import pytest
 import urllib3
 
 from holiday_lights.config import SharedSettings
-from holiday_lights.google_geocode import GeocodeUnavailableError, GoogleGeocoder
+from holiday_lights.google_geocode import (
+    GeocodeUnavailableError,
+    GoogleGeocoder,
+    PlaceLookupError,
+    PlaceRetiredError,
+)
 from tests.conftest import SERVER_KEY
 
 
@@ -87,6 +92,38 @@ def test_failures_raise_unavailable(pool, shared, caplog):
     with pytest.raises(GeocodeUnavailableError):
         _client(pool, shared).by_location(22.07, -159.32)
     assert SERVER_KEY not in caplog.text
+
+
+class TestRefreshPlace:
+    """The refresh job's lookup keeps NOT_FOUND apart from every other answer (PLAN §7.3)."""
+
+    def test_ok_returns_the_first_result(self, shared):
+        pool = StubPool(_google("OK", [RESULT]))
+        assert _client(pool, shared).refresh_place("ChIJtestPlaceId0001").place_id == "ChIJtestPlaceId0001"
+        assert pool.requests[0]["fields"]["place_id"] == "ChIJtestPlaceId0001"
+
+    def test_not_found_means_retired(self, shared):
+        with pytest.raises(PlaceRetiredError):
+            _client(StubPool(_google("NOT_FOUND")), shared).refresh_place("ChIJtestPlaceId0001")
+
+    @pytest.mark.parametrize(
+        "pool",
+        [
+            StubPool(_google("ZERO_RESULTS")),
+            StubPool(_google("INVALID_REQUEST")),
+            StubPool(_google("OK", [{"place_id": "broken"}])),
+        ],
+    )
+    def test_no_usable_answer_is_a_lookup_error(self, pool, shared):
+        with pytest.raises(PlaceLookupError):
+            _client(pool, shared).refresh_place("ChIJtestPlaceId0001")
+
+    @pytest.mark.parametrize(
+        "status", ["OVER_QUERY_LIMIT", "OVER_DAILY_LIMIT", "REQUEST_DENIED", "UNKNOWN_ERROR"]
+    )
+    def test_outages_are_unavailable(self, status, shared):
+        with pytest.raises(GeocodeUnavailableError):
+            _client(StubPool(_google(status)), shared).refresh_place("ChIJtestPlaceId0001")
 
 
 def test_transport_error_keeps_the_key_out_of_the_logged_traceback(shared):

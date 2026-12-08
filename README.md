@@ -11,7 +11,7 @@ contributors and agents are in [AGENTS.md](AGENTS.md).
 
 ```
 frontend/   Static site: index.html, css/, js/ (ES modules, no build step), tests/ (node:test)
-backend/    The api Lambda (holiday_lights/), the owner CLI (scripts/moderate.py) and pytest tests
+backend/    The api and geocode-refresh Lambdas (holiday_lights/), the owner CLI (scripts/moderate.py), tests
 infra/      CloudFormation: artifacts.yaml, stack.yaml, params/<stage>.json
 shared/     settings.json (region, limits, season rule) and test cases both test suites run
 scripts/    setup-dev, check, package, deploy-infra, deploy-web, deploy, dev-config, smoke, moderate
@@ -51,11 +51,19 @@ scripts/deploy prod
 Before the first deploy, set `alertEmail` in `infra/params/<stage>.json`, and confirm the SNS subscription
 email that follows.
 
+After the deploy that adds the geocode-refresh job (M2), run it once by hand; see `infra/README.md`.
+
 ## Moderation
 
+Reports arrive by email. Commands use the current season unless `--season <yyyy>` is given.
+
 ```bash
-scripts/moderate --stage prod reports
-scripts/moderate --stage prod hide display <placeId>
-scripts/moderate --stage prod hide note <placeId> <noteId>
-scripts/moderate --stage prod unhide display <placeId>
+scripts/moderate --stage prod reports                  # open reports, with IDs and reporter hashes
+scripts/moderate --stage prod resolve <reportId>       # mark one dealt with
+scripts/moderate --stage prod show <placeId>           # a display and all its notes, with author hashes
+scripts/moderate --stage prod hide display <placeId>   # or unhide; for a note: hide note <placeId> <noteId>
+scripts/moderate --stage prod delete note <placeId> <noteId>   # asks first; --yes to skip
+scripts/moderate --stage prod delete display <placeId>         # with all its notes
+scripts/moderate --stage prod block <clientHash> --reason "spam notes"   # refuse its writes
+scripts/moderate --stage prod blocks                   # list; unblock <clientHash> to undo
 ```

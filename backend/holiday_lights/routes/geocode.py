@@ -7,8 +7,11 @@ from http import HTTPStatus
 
 from holiday_lights.context import AppContext
 from holiday_lights.errors import ApiError, ErrorCode
+from holiday_lights.geo import distance_m
 from holiday_lights.google_geocode import GeocodeResult
 from holiday_lights.rate_limit import RateAction
+from holiday_lights.routes.shapes import display_json
+from holiday_lights.store import Coordinates, DisplayEntry
 from holiday_lights.validation import parse_geocode_request, read_json_body
 from holiday_lights.web import Request, Response
 
@@ -69,7 +72,36 @@ def resolve_place(ctx: AppContext, place_id: str) -> GeocodeResult:
     return inside[0]
 
 
-def _candidate(result: GeocodeResult) -> dict[str, object]:
+def _on_map(ctx: AppContext) -> list[tuple[DisplayEntry, Coordinates]]:
+    """Return the current season's displays that are on the map, with their coordinates."""
+    shown: list[tuple[DisplayEntry, Coordinates]] = []
+    for entry in ctx.store.season_entries(ctx.current_season()):
+        coords = entry.display.map_coords()
+        if coords is not None:
+            shown.append((entry, coords))
+    return shown
+
+
+def _nearby(
+    ctx: AppContext, candidate: GeocodeResult, shown: list[tuple[DisplayEntry, Coordinates]]
+) -> list[dict[str, object]]:
+    """Return the other displays on the map close enough to be the candidate's lights, nearest first."""
+    limits = ctx.config.shared.limits
+    close: list[tuple[float, DisplayEntry]] = []
+    for entry, coords in shown:
+        if entry.display.place_id == candidate.place_id:
+            continue
+        distance = distance_m(candidate.lat, candidate.lng, coords.lat, coords.lng)
+        if distance <= limits.nearby_duplicate_meters:
+            close.append((distance, entry))
+    close.sort(key=lambda pair: pair[0])
+    return [
+        {**display_json(entry, limits.summary_max_chars), "distanceM": round(distance)}
+        for distance, entry in close
+    ]
+
+
+def _candidate(result: GeocodeResult, nearby: list[dict[str, object]]) -> dict[str, object]:
     """Return the JSON form of a candidate."""
     return {
         "placeId": result.place_id,
@@ -77,6 +109,7 @@ def _candidate(result: GeocodeResult) -> dict[str, object]:
         "lat": result.lat,
         "lng": result.lng,
         "partialMatch": result.partial_match,
+        "nearby": nearby,
     }
 
 
@@ -93,7 +126,9 @@ def geocode(ctx: AppContext, request: Request) -> Response:
     Returns
     -------
     Response
-        200 ``{candidates: [{placeId, address, lat, lng, partialMatch}], nearby: []}``.
+        200 ``{candidates: [{placeId, address, lat, lng, partialMatch, nearby}]}``. ``nearby`` lists the
+        other displays on the map within the duplicate distance of that candidate, nearest first, in the
+        list form plus ``distanceM`` (PLAN §5.3).
 
     Raises
     ------
@@ -123,5 +158,12 @@ def geocode(ctx: AppContext, request: Request) -> Response:
     if not candidates:
         logger.info("geocode.outside_area mode=%s google_called=true results=%d", mode, len(results))
         raise _outside_area(ctx)
-    logger.info("geocode.result mode=%s candidates=%d", mode, len(candidates))
-    return Response(HTTPStatus.OK, {"candidates": [_candidate(c) for c in candidates], "nearby": []})
+    shown = _on_map(ctx)
+    nearby = [_nearby(ctx, candidate, shown) for candidate in candidates]
+    logger.info(
+        "geocode.result mode=%s candidates=%d nearby=%d", mode, len(candidates), sum(len(n) for n in nearby)
+    )
+    return Response(
+        HTTPStatus.OK,
+        {"candidates": [_candidate(c, n) for c, n in zip(candidates, nearby, strict=True)]},
+    )

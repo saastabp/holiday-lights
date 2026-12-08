@@ -7,9 +7,19 @@ from http import HTTPStatus
 
 from holiday_lights.context import AppContext
 from holiday_lights.errors import ApiError, ErrorCode
+from holiday_lights.obs import Metric
 from holiday_lights.rate_limit import RateAction
 from holiday_lights.routes.geocode import resolve_place
-from holiday_lights.store import AddNoteOutcome, Display, DisplayEntry, Note, Visibility, iso_utc, new_item_id
+from holiday_lights.routes.shapes import display_json, note_json
+from holiday_lights.store import (
+    AddNoteOutcome,
+    Coordinates,
+    Display,
+    DisplayEntry,
+    Note,
+    Visibility,
+    new_item_id,
+)
 from holiday_lights.validation import (
     parse_add_display_request,
     parse_add_note_request,
@@ -23,55 +33,6 @@ logger = logging.getLogger(__name__)
 
 # CloudFront honours this (up to its policy's max TTL), so a burst of visitors costs one Lambda call.
 LIST_CACHE_SECONDS = 30
-ELLIPSIS = "…"
-
-
-def summarize(text: str, max_chars: int) -> str:
-    """Shorten text to at most ``max_chars`` characters, at a word boundary where possible.
-
-    Parameters
-    ----------
-    text : str
-        Normalised note text.
-    max_chars : int
-        Longest result, ellipsis included.
-
-    Returns
-    -------
-    str
-        The text, or its start followed by an ellipsis.
-
-    Examples
-    --------
-    >>> summarize("Huge reindeer on the roof and a lit palm", 20)
-    'Huge reindeer on…'
-    """
-    if len(text) <= max_chars:
-        return text
-    cut = text[: max_chars - len(ELLIPSIS)]
-    if " " in cut:
-        cut = cut.rsplit(" ", 1)[0]
-    return cut.rstrip() + ELLIPSIS
-
-
-def _display_json(entry: DisplayEntry, summary_max_chars: int) -> dict[str, object]:
-    """Return the list form of a display: location, counts and a short summary."""
-    notes = entry.visible_notes()
-    body: dict[str, object] = {
-        "placeId": entry.display.place_id,
-        "lat": entry.display.lat,
-        "lng": entry.display.lng,
-        "noteCount": len(notes),
-        "photoCount": entry.display.photo_count,
-    }
-    if notes:
-        body["summary"] = summarize(notes[0].text, summary_max_chars)
-    return body
-
-
-def _note_json(note: Note) -> dict[str, object]:
-    """Return the JSON form of a note."""
-    return {"id": note.note_id, "text": note.text, "createdAt": iso_utc(note.created_at)}
 
 
 def _not_found() -> ApiError:
@@ -109,9 +70,9 @@ def list_displays(ctx: AppContext, request: Request) -> Response:
         request.query.get("year"), current=ctx.current_season(), first=shared.season.first_season
     )
     displays = [
-        _display_json(entry, shared.limits.summary_max_chars)
+        display_json(entry, shared.limits.summary_max_chars)
         for entry in ctx.store.season_entries(season)
-        if entry.display.status is Visibility.VISIBLE
+        if entry.display.map_coords() is not None
     ]
     logger.info("displays.list season=%d count=%d", season, len(displays))
     return Response(
@@ -146,15 +107,16 @@ def get_display(ctx: AppContext, request: Request) -> Response:
         first=ctx.config.shared.season.first_season,
     )
     entry = ctx.store.display_entry(season, place_id)
-    if entry is None or entry.display.status is Visibility.HIDDEN:
+    coords = entry.display.map_coords() if entry is not None else None
+    if entry is None or coords is None:
         raise _not_found()
     return Response(
         HTTPStatus.OK,
         {
             "placeId": entry.display.place_id,
-            "lat": entry.display.lat,
-            "lng": entry.display.lng,
-            "notes": [_note_json(note) for note in entry.visible_notes()],
+            "lat": coords.lat,
+            "lng": coords.lng,
+            "notes": [note_json(note) for note in entry.visible_notes()],
             "photos": [],
         },
     )
@@ -197,9 +159,7 @@ def add_display(ctx: AppContext, request: Request) -> Response:
         note = Note(new_item_id(now), place.place_id, body.note, Visibility.VISIBLE, now, client)
     display = Display(
         place_id=place.place_id,
-        lat=place.lat,
-        lng=place.lng,
-        geocoded_at=now,
+        coords=Coordinates(place.lat, place.lng, now),
         status=Visibility.VISIBLE,
         note_count=1 if note else 0,
         photo_count=0,
@@ -207,16 +167,19 @@ def add_display(ctx: AppContext, request: Request) -> Response:
         client_hash=client,
     )
     if ctx.store.create_display(season, display, note):
+        ctx.metrics.count(Metric.DISPLAYS_CREATED)
+        if note is not None:
+            ctx.metrics.count(Metric.NOTES_CREATED)
         entry = DisplayEntry(display, (note,) if note else ())
         return Response(
-            HTTPStatus.CREATED, {"display": _display_json(entry, limits.summary_max_chars), "created": True}
+            HTTPStatus.CREATED, {"display": display_json(entry, limits.summary_max_chars), "created": True}
         )
 
     # Already on the map: read it with its notes, so the reply carries the real count and summary.
     existing = ctx.store.display_entry(season, place.place_id)
     if existing is None:
         raise RuntimeError(f"display {place.place_id} existed a moment ago but is gone")
-    if existing.display.status is Visibility.HIDDEN:
+    if existing.display.map_coords() is None:
         logger.info("displays.add_refused place_id=%s reason=hidden", place.place_id)
         raise ApiError(ErrorCode.FORBIDDEN, "This place can't be added to the map.")
     note_added = False
@@ -226,12 +189,13 @@ def add_display(ctx: AppContext, request: Request) -> Response:
             raise _notes_full()
         if outcome is not AddNoteOutcome.ADDED:
             raise RuntimeError(f"note on existing display {place.place_id} refused: {outcome}")
+        ctx.metrics.count(Metric.NOTES_CREATED)
         note_added = True
         existing = DisplayEntry(existing.display, (*existing.notes, note))
     return Response(
         HTTPStatus.OK,
         {
-            "display": _display_json(existing, limits.summary_max_chars),
+            "display": display_json(existing, limits.summary_max_chars),
             "created": False,
             "noteAdded": note_added,
         },
@@ -270,5 +234,6 @@ def add_note(ctx: AppContext, request: Request) -> Response:
         raise _notes_full()
     if outcome is not AddNoteOutcome.ADDED:
         raise _not_found()
+    ctx.metrics.count(Metric.NOTES_CREATED)
     logger.info("notes.added place_id=%s note_id=%s length=%d", place_id, note.note_id, len(note.text))
-    return Response(HTTPStatus.CREATED, {"note": _note_json(note)})
+    return Response(HTTPStatus.CREATED, {"note": note_json(note)})

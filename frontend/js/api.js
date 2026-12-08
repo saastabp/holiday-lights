@@ -34,6 +34,8 @@ const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
  * @property {Array<{id: string, url: string, thumbUrl: string, caption?: string}>} photos
  */
 
+/** @typedef {DisplaySummary & {distanceM: number}} NearbyDisplay A display already on the map near a candidate. */
+
 /**
  * @typedef {object} Candidate
  * @property {string} placeId
@@ -41,6 +43,8 @@ const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
  * @property {number} lat
  * @property {number} lng
  * @property {boolean} partialMatch
+ * @property {NearbyDisplay[]} [nearby] Other displays close enough to be the same lights, nearest first.
+ *   Absent from an API older than M2, so the page works whichever is deployed first.
  */
 
 /**

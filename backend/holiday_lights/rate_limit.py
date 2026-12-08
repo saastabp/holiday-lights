@@ -1,4 +1,7 @@
-"""Per-client hourly rate limits, keyed on a salted hash of the client IP (raw IPs are never stored)."""
+"""Per-client write controls: the owner's block list, then hourly rate limits.
+
+Both are keyed on a salted hash of the client IP; raw IPs are never stored.
+"""
 
 from __future__ import annotations
 
@@ -23,6 +26,8 @@ RATE_PREFIX = "RATE#"
 # An IPv6 subscriber is normally given a whole /64 and can pick any address in it, so the limits count
 # the /64; counting single addresses would let one visitor reset their limit at will.
 IPV6_CLIENT_PREFIX = 64
+# Deliberately vague: a blocked client learns nothing about why or for how long.
+BLOCKED_MESSAGE = "This connection can't make changes to the map."
 
 
 class RateAction(StrEnum):
@@ -34,11 +39,15 @@ class RateAction(StrEnum):
     REPORTS = "reports"
 
 
-class CounterStore(Protocol):
-    """Atomic counters; ``store.Store`` implements it."""
+class ClientStore(Protocol):
+    """Atomic counters and the block list; ``store.Store`` implements it."""
 
     def increment_counter(self, pk: str, sk: str, expires_at: int) -> int:
         """Add one to a counter and return the new count."""
+        ...
+
+    def is_blocked(self, client_hash: str) -> bool:
+        """Return whether the owner blocked a client."""
         ...
 
 
@@ -89,12 +98,12 @@ def client_hash(salt: str, ip: str) -> str:
 
 
 class RateLimiter:
-    """Fixed one-hour windows per client and action.
+    """The block list, then fixed one-hour windows per client and action.
 
     Parameters
     ----------
-    counters : CounterStore
-        Where counts are kept.
+    store : ClientStore
+        Where counts and blocks are kept.
     limits : Mapping of RateAction to int
         Requests allowed per client per window.
     clock : Callable[[], datetime]
@@ -102,14 +111,14 @@ class RateLimiter:
     """
 
     def __init__(
-        self, counters: CounterStore, limits: Mapping[RateAction, int], clock: Callable[[], datetime]
+        self, store: ClientStore, limits: Mapping[RateAction, int], clock: Callable[[], datetime]
     ) -> None:
-        self._counters = counters
+        self._store = store
         self._limits = limits
         self._clock = clock
 
     def check(self, client: str, action: RateAction) -> None:
-        """Count one request and refuse it if the client is over its limit.
+        """Refuse a blocked client; otherwise count one request and refuse it if the client is over its limit.
 
         Parameters
         ----------
@@ -121,11 +130,15 @@ class RateLimiter:
         Raises
         ------
         ApiError
-            ``rate_limited`` with ``retry_after`` set to the seconds left in the window.
+            ``forbidden`` if the owner blocked the client (nothing is counted); ``rate_limited``, with
+            ``retry_after`` set to the seconds left in the window, if it is over its limit.
         """
+        if self._store.is_blocked(client):
+            logger.warning("authz.block decision=denied reason=blocked action=%s client=%s", action, client)
+            raise ApiError(ErrorCode.FORBIDDEN, BLOCKED_MESSAGE)
         now = int(self._clock().timestamp())
         window_start = now - now % WINDOW_SECONDS
-        count = self._counters.increment_counter(
+        count = self._store.increment_counter(
             f"{RATE_PREFIX}{client}", f"{action}#{window_start}", window_start + COUNTER_TTL_SECONDS
         )
         limit = self._limits[action]

@@ -222,8 +222,11 @@ submission), then Submit → `POST /api/displays`, followed by the photo uploads
 
 - If the place is already on the map this season, the note is added to it and the user is told ("Already on
   the map — your note was added").
-- If another display is within `NEARBY_DUPLICATE_METERS` (start at 30 m), the confirm step lists it ("Is it
-  one of these?") so the user can add the note there instead.
+- If another display is within `nearbyDuplicateMeters` of the chosen place (30 m, in
+  `shared/settings.json`), the confirm step lists it ("Already on the map nearby. Is it one of these?") with
+  its summary and distance. Picking one closes the sheet and opens that display's card, where the note can
+  go instead; otherwise the visitor carries on and adds theirs. The server works this out for each candidate
+  (§6), so the browser does no distance maths.
 
 ### 5.4 Display details
 
@@ -311,7 +314,7 @@ Base path `/api` behind CloudFront; JSON in and out. HTTP API with Lambda proxy 
 | `GET /api/health` | Smoke check | — | 200 `{ok, version, stage}` |
 | `GET /api/displays?year=YYYY` | List one season (default: current) | — | 200 `{season, displays: [{placeId, lat, lng, noteCount, photoCount, summary?, thumbUrl?}]}`, cached 30 s at CloudFront |
 | `GET /api/displays/{placeId}?year=YYYY` | One display's details | — | 200 `{placeId, lat, lng, notes: [{id, text, createdAt}], photos: [{id, url, thumbUrl, caption?}]}` |
-| `POST /api/geocode` | Resolve a location to candidates (nothing stored) | one of `{placeId}`, `{address}`, `{lat, lng}` | 200 `{candidates: [{placeId, address, lat, lng, partialMatch}], nearby: [{placeId, lat, lng}]}` |
+| `POST /api/geocode` | Resolve a location to candidates (nothing stored) | one of `{placeId}`, `{address}`, `{lat, lng}` | 200 `{candidates: [{placeId, address, lat, lng, partialMatch, nearby: [{placeId, lat, lng, noteCount, photoCount, summary?, distanceM}]}]}`; `nearby` holds the other displays on the map within 30 m of that candidate, nearest first |
 | `POST /api/displays` | Add a display to the current season | `{placeId, note?}` | 201 `{display, created: true}`, or 200 `{display, created: false, noteAdded}` |
 | `POST /api/displays/{placeId}/notes` | Add a note | `{text}` | 201 `{note}` |
 | `POST /api/displays/{placeId}/photos` | Get upload targets | `{files: [{contentType: "image/jpeg", size}]}` (≤3) | 201 `{uploads: [{photoId, url, fields}]}` |
@@ -320,7 +323,7 @@ Base path `/api` behind CloudFront; JSON in and out. HTTP API with Lambda proxy 
 Conventions:
 
 - Errors use `{"error": {"code", "message"}, "correlationId"}`. Codes: `validation_failed` 400,
-  `forbidden` 403, `not_found` 404, `limit_reached` 409 (a display's note limit), `outside_area` 422,
+  `forbidden` 403 (also every POST from a blocked client, §10.1), `not_found` 404, `limit_reached` 409 (a display's note limit), `outside_area` 422,
   `no_match` 422, `rate_limited` 429 (with `Retry-After`), `upstream_unavailable` 503, `internal` 500.
 - `X-Correlation-Id` is accepted from the client if it matches `^[A-Za-z0-9-]{8,64}$`; otherwise one is
   generated. It is returned in the response header.
@@ -366,7 +369,7 @@ All three share:
     in both params files and redeploy. The reserved concurrency of the other two Lambdas (§7.2,
     §7.3) needs the same increase.
 - **Environment:** `STAGE`, `APP_VERSION`, `TABLE_NAME`, `GOOGLE_SECRET_ID`, `APP_SECRET_ID`,
-  `ALERT_TOPIC_ARN`, `RATE_LIMITS` (JSON), `LOG_LEVEL`, and `MEDIA_BUCKET` from M3. Region, limits and
+  `ALERT_TOPIC_ARN`, `METRICS_NAMESPACE`, `RATE_LIMITS` (JSON), `LOG_LEVEL`, and `MEDIA_BUCKET` from M3. Region, limits and
   season rules come from the packaged `shared/settings.json`.
 - **Permissions:** `dynamodb:GetItem/Query/PutItem/UpdateItem` on the table; `s3:PutObject` on `uploads/*`
   (presigned POSTs are signed with this role); `secretsmanager:GetSecretValue` on its two secrets;
@@ -385,7 +388,7 @@ backend/
     errors.py           API error types and their HTTP mapping
     web.py              HTTP API event → Request; Response → proxy result
     router.py           origin check, routing, error mapping, the request log pair
-    context.py          the api Lambda's shared clients, built once per container
+    context.py          each Lambda's shared clients (api, geocode-refresh), built once per container
     validation.py       request schemas and text normalisation
     secret_cache.py     Secrets Manager reads, cached 5 minutes
     alerts.py           SNS owner notices
@@ -393,12 +396,13 @@ backend/
     geo.py              region bounds and distance
     google_geocode.py   Geocoding API client (key never logged)
     store.py            DynamoDB access: keys, items, conditional writes
-    rate_limit.py       per-client counters and block list
+    rate_limit.py       block list, then per-client counters
+    refresh.py          the geocode-refresh job (§7.3)
     media.py            S3 key layout and presigned POST
     images.py           Pillow decode, re-encode, resize
     screening.py        photo screening interface + Claude / Rekognition / manual implementations
     claude_auth.py      Workload Identity credentials (STS token provider)
-    routes/             displays.py, geocode.py, photos.py, reports.py, health.py
+    routes/             displays.py, geocode.py, photos.py, reports.py, health.py, shapes.py (JSON shapes)
     handlers/           api.py, photo_processor.py, geocode_refresh.py (entry points only)
   scripts/moderate.py   owner CLI (§7.4)
   tests/
@@ -464,22 +468,36 @@ built (§15).
 
 ### 7.3 `geocode-refresh`
 
-- **Trigger:** EventBridge Scheduler, **daily**. A display is refreshed once its coordinates are older than
-  25 days, so with a daily run none gets older than 26. A weekly run could let them reach 32 days (25 + 7),
-  past Google's 30-day limit (§8.3).
-- **Size:** 256 MB, 300 s timeout. Reserved concurrency 1 once the account's Lambda quota allows; until then
-  none, as for `api` (§7.1).
-- **Environment:** `TABLE_NAME`, `GOOGLE_SECRET_ID`, `MAX_COORD_AGE_DAYS` (25), `ALERT_TOPIC_ARN`,
-  `LOG_LEVEL`. The first season comes from the packaged `shared/settings.json`.
+- **Trigger:** EventBridge Scheduler, **daily** at 04:00 Hawaiʻi time. A display is refreshed once its
+  coordinates are older than 25 days, so with a daily run none gets older than 26. A weekly run could let them
+  reach 32 days (25 + 7), past Google's 30-day limit (§8.3).
+  - The schedule invokes asynchronously, and Lambda's own retries are off (`MaximumRetryAttempts: 0`): a
+    retried run would repeat its Google calls. A failed run alarms, and the next day's run tries again.
+  - To run it by hand (after a deploy, or to check a fix), see `infra/README.md`.
+- **Size:** 256 MB, 300 s timeout. Reserved concurrency 1 once the account's Lambda quota allows
+  (`refreshReservedConcurrency` in the params file); until then none, as for `api` (§7.1).
+- **Environment:** `STAGE`, `TABLE_NAME`, `GOOGLE_SECRET_ID`, `ALERT_TOPIC_ARN`, `METRICS_NAMESPACE`,
+  `MAX_COORD_AGE_DAYS` (25), `MAX_LOOKUPS_PER_RUN` (300), `LOG_LEVEL`. The two limits and the schedule are
+  constants in the template's `Fixed` mapping; the first season comes from the packaged
+  `shared/settings.json`.
 - **Permissions:** `dynamodb:Query/UpdateItem` on the table; read the Google secret; `sns:Publish`.
 - **Which displays:** every display that stores coordinates: past seasons and hidden displays included,
   because the 30-day rule covers every stored coordinate, not just what the map shows.
   - Read with one Query per season partition (`SEASON#<yyyy>`, `begins_with(SK, "DISPLAY#")`), from the first
     season to the current one, keeping display items only (notes share the prefix).
   - Never a Scan, so the job never reads rate counters, reports or notes it doesn't need.
+  - Oldest first, at most `MAX_LOOKUPS_PER_RUN` a run. Visitors share the Geocoding daily cap (500), so a
+    backlog can't use it all up. Any left over are logged as deferred and go first the next day.
+  - If a deferred display is already 28 days old (`DEFERRED_ALARM_AGE_DAYS`, 2 days inside Google's 30), the
+    run fails, so the alarm fires while there is still time to run the job again by hand. Otherwise a backlog
+    could pass 30 days while every run reported success.
+  - The run stops starting lookups after 3 Google outages in a row, or with less than 30 s left. The displays
+    not tried count as failed.
 - **What Google's answer does**, for each display whose `geocodedAt` is older than `MAX_COORD_AGE_DAYS`
   (looked up by place ID):
   - `OK`, same place ID: `lat`, `lng` and `geocodedAt` are updated.
+  - `OK`, but outside the Kauaʻi box (§10.1): nothing changes, the display counts as failed, and the owner is
+    emailed. Hiding it could hide a real display over a Google mistake, so the owner decides.
   - `OK`, a different place ID (Google re-issued it): the display keeps its original ID, which is its table
     key, and gets the new coordinates; the owner is emailed both IDs. Moving a display and its notes to a new
     key is left until it's ever needed, since it's rare at this scale.
@@ -489,28 +507,48 @@ built (§15).
   - Anything else (`ZERO_RESULTS`, `INVALID_REQUEST`, quota or key errors, an outage): nothing changes, the
     display counts as failed, and the run ends with an error so the alarm fires. It's tried again the next
     day; the 25-day threshold leaves 5 daily retries before the 30-day limit.
-  - `google_geocode.py` reports `NOT_FOUND` separately for this job; the API routes keep treating it as "no
-    match".
-- **Reporting:** logs counts per run (checked, refreshed, place ID changed, retired, failed); emits
-  `CoordsRefreshed`, and `RefreshSucceeded` when a run finishes with no failures.
+  - `google_geocode.py` reports `NOT_FOUND` separately for this job (`refresh_place`); the API routes keep
+    treating it as "no match".
+  - *Unverified:* the Geocoding API's documented statuses don't include `NOT_FOUND`. Google's place ID guide
+    documents it for retired IDs, but not specifically for Geocoding. If Geocoding answers a retired ID with
+    `ZERO_RESULTS` instead, that display fails every day and the alarm names it. The fix is to delete it with
+    the CLI (§7.4). Hiding on `ZERO_RESULTS` would hide a real display during a Google glitch.
+  - A display that something else changed during the run (deleted, hidden by the CLI) is skipped; every
+    write is conditional on the `geocodedAt` that was read.
+- **Reporting:** logs counts per run (stale, deferred, deferred at risk, refreshed, place ID changed,
+  retired, skipped, failed). When a run stops early, the log lists the place IDs it didn't try. It emits
+  `CoordsRefreshed`, and emits `RefreshSucceeded` when a run ends with nothing failed, nothing at risk and
+  the owner email (if any) sent. One email per run lists the retired, re-issued and off-island place IDs,
+  with the CLI command for each.
 - **Alarms:**
   - any error in a run (Lambda `Errors` ≥1);
-  - no `RefreshSucceeded` in a day, with missing data treated as breaching. This catches a job that stopped
-    without erroring, such as a disabled schedule, which is the real risk to the 30-day rule.
+  - `RefreshSucceeded` missing for 26 hourly periods in a row, with missing data treated as breaching. This
+    catches a job that stopped without erroring, such as a disabled schedule, which is the real risk to the
+    30-day rule. The window is longer than a day so the run's own timing never trips it. The alarm also
+    emails when it recovers, which confirms the metrics are arriving.
+  - Right after the first deploy this alarm has no data, so it may fire until the first run. Run the job once
+    by hand after deploying (`infra/README.md`).
 - **Size:** about 300 displays per season, each looked up about once every 26 days: a few hundred calls a
   month per season with stored coordinates, well under the Geocoding daily cap. Past seasons add to this
   every year.
 
 ### 7.4 Owner CLI (not a Lambda)
 
-`backend/scripts/moderate.py`, run locally with the `living` profile. It can:
+`backend/scripts/moderate.py`, run locally with the `living` profile through `scripts/moderate --stage
+<stage> [--season <yyyy>] <command>`. It can:
 
-- list reports and photos waiting for review;
-- approve or reject photos;
-- hide, unhide or delete displays, notes and photos;
-- block a client hash.
+- list reports (`reports`, `--all` for resolved ones too), each with its ID and the reporter's client hash,
+  and mark one dealt with (`resolve <reportId>`);
+- show a display with every note, hidden ones included, and each author's client hash (`show <placeId>`);
+- hide or unhide a display or a note (`hide|unhide display <placeId>`, `hide|unhide note <placeId>
+  <noteId>`). A display whose place ID Google retired has no coordinates and can't be unhidden;
+- delete a display with all its notes, or one note (`delete display|note …`). It asks first unless `--yes`
+  is given; a deleted note comes off the display's note count;
+- block, unblock and list client hashes (`block <clientHash> --reason …`, `unblock`, `blocks`);
+- from M3: list photos waiting for review, approve or reject them, delete photos.
 
-It is never exposed over HTTP. The launch version only lists reports and hides or unhides (§14).
+It is never exposed over HTTP. The launch version only listed reports and hid or unhid (§14); M2 added the
+rest except photos.
 
 ## 8. Data Storage
 
@@ -523,12 +561,12 @@ On-demand capacity, point-in-time recovery on, TTL attribute `expiresAt`, deleti
 
 | Item | PK | SK | Main attributes |
 |---|---|---|---|
-| Display | `SEASON#<yyyy>` | `DISPLAY#<placeId>` | `lat`, `lng`, `geocodedAt`, `status` (visible/hidden), `noteCount`, `photoCount`, `summary?`, `createdAt`, `clientHash` |
+| Display | `SEASON#<yyyy>` | `DISPLAY#<placeId>` | `lat`, `lng`, `geocodedAt` (all three, or none once Google retired the place ID, §7.3), `status` (visible/hidden), `noteCount`, `photoCount`, `summary?`, `createdAt`, `clientHash` |
 | Note | `SEASON#<yyyy>` | `DISPLAY#<placeId>#NOTE#<createdAt>#<random>` | `text`, `status`, `createdAt`, `clientHash` |
 | Photo | `SEASON#<yyyy>` | `DISPLAY#<placeId>#PHOTO#<photoId>` | `status` (pending/approved/rejected/review), `fullKey`, `thumbKey`, `caption?`, `screening` {mode, model, decision, reasons}, `createdAt`, `clientHash` |
 | Report | `REPORTS#<yyyy>` | `<createdAt>#<random>` | `placeId`, `target`, `reason`, `details`, `resolved` |
 | Rate counter | `RATE#<clientHash>` | `<action>#<windowStart>` | `count`, `expiresAt` |
-| Block | `BLOCK#<clientHash>` | `BLOCK` | `reason`, `createdAt` |
+| Block | `BLOCKS` | `<clientHash>` | `reason`, `createdAt` |
 | Screening counter | `CAP#screening` | `<yyyy-mm-dd>` | `count`, `expiresAt` |
 
 - A season's whole map is one paginated Query on `PK = SEASON#<yyyy>`; expect a few hundred items per
@@ -537,7 +575,9 @@ On-demand capacity, point-in-time recovery on, TTL attribute `expiresAt`, deleti
   at once can't overwrite each other; the second person's note is added instead.
 - `noteCount` and `photoCount` are updated atomically with `ADD`.
 - Photo IDs are uuid4. Note keys start with the time, so a Query returns them in order.
-- No secondary index is needed at this size; the refresh job scans.
+- Blocks share one partition, so the CLI lists them with a Query and each write checks one with a GetItem.
+  It's a few items at most, so a hot partition isn't a concern.
+- No secondary index is needed at this size; the refresh job queries each season's display keys (§7.3).
 
 Season rule (in `season.py` and `season.js`, tested with the same cases): use Pacific/Honolulu time; July to
 December belong to that year's season, January to June to the previous year's.
@@ -636,9 +676,12 @@ Re-check the terms before each season.
     `scripts/lock-deps` (recompile the pinned requirement files). Tool caches stay in `.cache/`.
 - Deploys are run by hand by the owner; there is no CI deploy. CI can come later, for lint and tests only.
 - **Rough monthly cost** *(estimate, not priced)*:
-  - AWS: Secrets Manager 4 × $0.40, Route 53 zone $0.50, alarms about $1; CloudFront, Lambda, API Gateway,
-    DynamoDB and S3 mostly inside the free tier at this traffic. Total about $3–6 a month. The
-    `estimating-aws-workload-costs` skill can produce a priced estimate.
+  - AWS: Secrets Manager 4 × $0.40, Route 53 zone $0.50; CloudFront, Lambda, API Gateway, DynamoDB and S3
+    mostly inside the free tier at this traffic. Total about $3–6 a month. The `estimating-aws-workload-costs`
+    skill can produce a priced estimate.
+  - Alarms and custom metrics, from M2: 7 alarms and up to 6 custom metrics per stage, so 14 alarms and 12
+    metrics across dev and prod. The free tier covers 10 of each. The rest is 4 alarms at $0.10 and 2
+    metrics at $0.30 a month, about $1 in all. A metric only costs in a month it's written to.
   - Google: inside each service's free monthly usage at expected traffic, with daily caps (§10.3).
   - Claude: about $9–12 per 1,000 photos with Opus 5.5, covered by the $100 monthly API credits.
 
@@ -655,6 +698,9 @@ Re-check the terms before each season.
 - Size and type limits; unknown fields rejected.
 - Photos screened before they appear (§7.2).
 - Reports go to the owner by SNS email; the owner CLI hides, deletes and blocks.
+- A blocked client hash gets 403 on every POST (geocode, add display, add note, report, and photo uploads
+  from M3) before anything is counted. Reading the map still works. A block lasts until it's removed, or in
+  effect until the salt rotates at the next season, since the same visitor then has a new hash.
 - If abuse appears, add Cloudflare Turnstile or AWS WAF (rate rules or CAPTCHA) on CloudFront.
 
 ### 10.2 Transport, origin and headers
@@ -750,14 +796,19 @@ scheduled job.
 - **Metrics** (CloudWatch embedded metric format): `DisplaysCreated`, `NotesCreated`, `PhotosUploaded`,
   `PhotosApproved`, `PhotosRejected`, `PhotosReview`, `RateLimited`, `GoogleErrors`, `ScreeningErrors`,
   `CoordsRefreshed`, `RefreshSucceeded`.
+  - Namespace `HolidayLights`, one dimension `Stage`. `obs.Metrics` writes one EMF JSON line per count to
+    stdout, which Lambda passes to CloudWatch Logs unchanged even with the JSON log format; CloudWatch turns
+    it into the metric. That needs no API call and no IAM permission. The `refresh-missed` alarm is the
+    check that this works.
+  - M2 writes all but the photo and screening ones, which come with M3.
 - **Alarms** (SNS email):
-  - `api` errors ≥3 in 5 minutes (at launch);
-  - API 5xx ≥5 in 5 minutes;
-  - any processor or refresh-job error;
-  - no successful refresh run in a day (§7.3);
-  - any Lambda throttle;
+  - `api` function errors ≥1 in 5 minutes (a crash or timeout; handled errors are 5xx responses);
+  - API 5xx ≥3 in 5 minutes;
+  - any `geocode-refresh` error, and no successful refresh run for 26 hours (§7.3);
+  - any throttle of the `api` or `geocode-refresh` Lambda (likely while the account concurrency limit is 10,
+    §7.1);
   - `GoogleErrors` ≥5 in 15 minutes;
-  - `ScreeningErrors` ≥3 in an hour.
+  - from M3: any processor error; `ScreeningErrors` ≥3 in an hour.
 
   Plus an AWS Budget of $10/month with alerts at 50%, 90% and 100%.
 - **Frontend:** a `log.js` wrapper (no bare `console.log`). Errors are shown with their correlation ID. No
@@ -845,7 +896,21 @@ replaced by fakes passed in at the boundary; an injected clock; no real network 
   - over the daily cap → review;
   - Claude credentials come from the STS token provider, and start-up fails loudly if `ANTHROPIC_API_KEY`
     is set.
-- Refresh job: stale displays refreshed, fresh ones untouched, `NOT_FOUND` → hidden.
+- Refresh job:
+  - stale displays refreshed and fresh ones untouched;
+  - past seasons and hidden displays included, oldest first;
+  - `NOT_FOUND` → hidden without coordinates, and emailed;
+  - a re-issued place ID keeps the key and is emailed;
+  - any other answer, or a result off Kauaʻi, changes nothing and fails the run;
+  - three outages in a row, or too little time, stop the run, and the log names what wasn't tried;
+  - the per-run cap defers the newest, and deferring one within 2 days of the limit fails the run;
+  - a store error on one display fails it and the run carries on; an email that can't be sent fails the run;
+  - a display changed during the run is skipped;
+  - the run's entry and exit logs pair up.
+- Blocked client: 403 on every POST, nothing counted, reads still work.
+- Nearby duplicates: listed per candidate, nearest first; never the candidate itself or a hidden display.
+- Owner CLI: every command against a moto table, including the confirmation before a delete.
+- The template and the code name the same routes, alarm metrics and handlers (`tests/test_infra.py`).
 - Logging:
   - entry and exit lines pair up with the correlation ID and `duration_ms`;
   - error paths log the body and traceback at ERROR;
@@ -856,10 +921,12 @@ replaced by fakes passed in at the boundary; an injected clock; no real network 
 **Frontend unit tests** (`node --test`) for the pure modules:
 
 - the season rule, using the same cases as Python from a shared fixture file;
-- validation against the limits;
-- resize dimension maths;
-- building directions URLs;
-- escaping in `dom.js`.
+- text normalisation and the character counter against the limits, using the same cases as Python
+  (`shared/text-cases.json`);
+- resize dimension maths (M3);
+- building directions URLs and page links;
+- escaping in `dom.js`;
+- the note-count and distance labels (`format.js`).
 
 **Static checks:** ruff, mypy, `tsc` checkJs, ESLint, cfn-lint, shellcheck.
 
@@ -877,7 +944,12 @@ Tests that write data run in dev only and clean up with the CLI.
 
 - map, suggestions, the location permission prompt, the add flow, a photo from the camera, the card and
   panel;
-- Lighthouse mobile, aiming for 90+ on performance and accessibility.
+- Lighthouse mobile, aiming for 90+ on performance and accessibility. Run it from Chrome DevTools
+  (Lighthouse tab, Mobile) on the deployed site; the project doesn't install the Lighthouse CLI.
+- Accessibility review (M2, against the code): labels, dialog names, keyboard paths and live regions were
+  in place. Every text colour pair passes WCAG AA, the lowest being terracotta links on cream at 4.6:1. The
+  gold focus ring was 2.2:1 on cream, under the 3:1 non-text minimum, so it became a two-tone navy and gold
+  ring.
 
 ## 14. Milestones
 
@@ -917,7 +989,10 @@ Tests that write data run in dev only and clean up with the CLI.
   - tooling and tests: ruff, mypy, `tsc` checkJs, ESLint, cfn-lint, shellcheck; unit tests for the core
     paths;
   - checks: smoke tests on dev, then prod; a quick check on a phone.
-- **M2 — Right after launch:**
+- **M2 — Right after launch:** *Status 2026-12-08: built and passing `scripts/check`, on branch
+  `m2-geocode-refresh`; not deployed yet. After deploying each stage, run the refresh job once by hand and
+  check the `HolidayLights` metrics appear (`infra/README.md`). Lighthouse is still to run, from Chrome
+  DevTools on the deployed site (§13).*
   - the geocode-refresh job. **Deadline:** it must be running within 25 days of the first prod entry, which
     is 2027-01-01 if launch is 2026-12-08;
   - the remaining alarms and metrics, the nearby-duplicate check, the block list and the full CLI;

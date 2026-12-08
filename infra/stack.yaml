@@ -2,8 +2,8 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >
   holiday-lights-<stage>: Kauaʻi Holiday Lights. One CloudFront distribution serves the static site (S3,
   OAC) and the API (/api/* -> HTTP API -> the api Lambda, guarded by an X-Origin-Verify header), with a
-  DynamoDB table, SNS alerts, alarms and, in prod, the apex and www domains and a cost budget.
-  See docs/PLAN.md sections 4, 6, 7, 9 and 10.
+  DynamoDB table, a daily geocode-refresh Lambda, SNS alerts, alarms and, in prod, the apex and www domains
+  and a cost budget. See docs/PLAN.md sections 4, 6, 7, 9, 10 and 11.
 
 Parameters:
   Stage:
@@ -51,6 +51,12 @@ Parameters:
       Caps concurrent api Lambdas, and so the cost of a flood. 0 reserves nothing (the property is left
       out, since a reservation of 0 would block every call); use 0 while the account's concurrency limit is
       too low to reserve any (Lambda always keeps 10 unreserved).
+  RefreshReservedConcurrency:
+    Type: Number
+    MinValue: 0
+    Description: >-
+      Caps concurrent geocode-refresh Lambdas (1 once the account allows; PLAN 7.3). 0 reserves nothing,
+      as for ApiReservedConcurrency.
   StageThrottleRate:
     Type: Number
   StageThrottleBurst:
@@ -76,6 +82,7 @@ Conditions:
   HasCors: !Not [!Equals [!Join ['', !Ref CorsOrigins], '']]
   HasBudget: !Not [!Equals [!Ref BudgetMonthlyUsd, '0']]
   HasReservedConcurrency: !Not [!Equals [!Ref ApiReservedConcurrency, '0']]
+  HasRefreshReservedConcurrency: !Not [!Equals [!Ref RefreshReservedConcurrency, '0']]
   IsProd: !Equals [!Ref Stage, prod]
 
 Mappings:
@@ -86,6 +93,20 @@ Mappings:
       # AWS managed cache policies.
       CachingOptimized: 658327ea-f89d-4fab-a63d-7e88639e58f6
       CachingDisabled: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+    Metrics:
+      # Custom metrics (holiday_lights.obs.Metric), with a Stage dimension; the alarms below read them.
+      Namespace: HolidayLights
+    Logs:
+      # Lambda logs hold no raw IPs, so they keep longer than the API access logs (PLAN 11).
+      LambdaRetentionDays: '90'
+    Refresh:
+      # Daily, at 04:00 in Hawaiʻi when nobody is adding lights. A display is refreshed once its coordinates
+      # are older than MaxCoordAgeDays, so a daily run keeps them under 26 days, inside Google's 30 (PLAN 7.3).
+      ScheduleExpression: cron(0 4 * * ? *)
+      ScheduleTimezone: Pacific/Honolulu
+      MaxCoordAgeDays: '25'
+      # Keeps a backlog from using up the Geocoding daily cap (500) that visitors share.
+      MaxLookupsPerRun: '300'
 
 Resources:
   # ---------------------------------------------------------------- static site
@@ -411,7 +432,7 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/${AWS::StackName}-api
-      RetentionInDays: 90
+      RetentionInDays: !FindInMap [Fixed, Logs, LambdaRetentionDays]
 
   ApiRole:
     Type: AWS::IAM::Role
@@ -477,8 +498,137 @@ Resources:
           GOOGLE_SECRET_ID: !Ref GoogleSecretId
           APP_SECRET_ID: !Ref AppSecretId
           ALERT_TOPIC_ARN: !Ref AlertTopic
+          METRICS_NAMESPACE: !FindInMap [Fixed, Metrics, Namespace]
           RATE_LIMITS: !Ref RateLimits
           LOG_LEVEL: !Ref LogLevel
+
+  # ---------------------------------------------------------------- geocode-refresh Lambda (PLAN 7.3)
+
+  RefreshLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-geocode-refresh
+      RetentionInDays: !FindInMap [Fixed, Logs, LambdaRetentionDays]
+
+  RefreshRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AWS::StackName}-geocode-refresh
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: geocode-refresh
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt RefreshLogGroup.Arn
+              - Sid: Table
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:UpdateItem]
+                Resource: !GetAtt Table.Arn
+              - Sid: GoogleSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GoogleSecretId}-*
+              - Sid: Alerts
+                Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlertTopic
+
+  RefreshFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-geocode-refresh
+      Description: Kauai Holiday Lights daily coordinate refresh (Google 30-day rule)
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: holiday_lights.handlers.geocode_refresh.handler
+      MemorySize: 256
+      Timeout: 300
+      ReservedConcurrentExecutions: !If
+        - HasRefreshReservedConcurrency
+        - !Ref RefreshReservedConcurrency
+        - !Ref AWS::NoValue
+      Role: !GetAtt RefreshRole.Arn
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref CodeKey
+        S3ObjectVersion: !Ref CodeVersion
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref RefreshLogGroup
+        ApplicationLogLevel: !Ref LogLevel
+        SystemLogLevel: WARN
+      Environment:
+        Variables:
+          STAGE: !Ref Stage
+          TABLE_NAME: !Ref Table
+          GOOGLE_SECRET_ID: !Ref GoogleSecretId
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          METRICS_NAMESPACE: !FindInMap [Fixed, Metrics, Namespace]
+          MAX_COORD_AGE_DAYS: !FindInMap [Fixed, Refresh, MaxCoordAgeDays]
+          MAX_LOOKUPS_PER_RUN: !FindInMap [Fixed, Refresh, MaxLookupsPerRun]
+          LOG_LEVEL: !Ref LogLevel
+
+  # The schedule invokes asynchronously; Lambda would otherwise retry a failed run twice, repeating up to
+  # MaxLookupsPerRun Google calls each time. A failed run alarms instead, and tomorrow's run retries.
+  RefreshInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref RefreshFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+
+  RefreshSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AWS::StackName}-refresh-scheduler
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                # Scheduler sets this to the schedule group, never the schedule (RefreshSchedule uses default).
+                aws:SourceArn: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/default
+      Policies:
+        - PolicyName: invoke-geocode-refresh
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt RefreshFunction.Arn
+
+  RefreshSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub ${AWS::StackName}-geocode-refresh
+      Description: Daily geocode-refresh run (PLAN 7.3)
+      ScheduleExpression: !FindInMap [Fixed, Refresh, ScheduleExpression]
+      ScheduleExpressionTimezone: !FindInMap [Fixed, Refresh, ScheduleTimezone]
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: ENABLED
+      Target:
+        Arn: !GetAtt RefreshFunction.Arn
+        RoleArn: !GetAtt RefreshSchedulerRole.Arn
+        # Only for failures to hand the event to Lambda (throttling); a run that fails is not retried.
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 3600
+          MaximumRetryAttempts: 3
 
   # ---------------------------------------------------------------- HTTP API
 
@@ -639,6 +789,108 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
 
+  ApiThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-api-throttles
+      AlarmDescription: >-
+        The api Lambda was throttled: the account (or its reserved) concurrency limit was reached, so
+        visitors got errors. See PLAN 7.1 on the concurrency quota.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  GoogleErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-google-errors
+      AlarmDescription: >-
+        The Geocoding API failed 5 or more times in 15 minutes (outage, quota, daily cap or a denied key);
+        visitors can't add lights.
+      Namespace: !FindInMap [Fixed, Metrics, Namespace]
+      MetricName: GoogleErrors
+      Dimensions:
+        - Name: Stage
+          Value: !Ref Stage
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  RefreshErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-refresh-errors
+      AlarmDescription: >-
+        A geocode-refresh run failed, left stale coordinates unrefreshed, or deferred displays close to the
+        limit; the log says which place IDs. Coordinates must be renewed within 30 days (PLAN 7.3, 8.3).
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref RefreshFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  RefreshThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-refresh-throttles
+      AlarmDescription: The geocode-refresh Lambda was throttled (concurrency limit reached).
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref RefreshFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  # Catches a job that stopped without an error (schedule disabled or deleted, metrics not arriving). The
+  # window is 26 hourly periods, longer than the 24 hours between runs, so a run's timing never trips it.
+  RefreshMissedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-refresh-missed
+      AlarmDescription: >-
+        No successful geocode-refresh run for 26 hours. Coordinates must be renewed within 30 days
+        (PLAN 7.3, 8.3).
+      Namespace: !FindInMap [Fixed, Metrics, Namespace]
+      MetricName: RefreshSucceeded
+      Dimensions:
+        - Name: Stage
+          Value: !Ref Stage
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 26
+      DatapointsToAlarm: 26
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
   # Needs the Project cost allocation tag activated once in the Billing console.
   Budget:
     Type: AWS::Budgets::Budget
@@ -705,3 +957,6 @@ Outputs:
   ApiDirectUrl:
     Description: The execute-api URL; requests to it directly are refused (403). Used by scripts/smoke.
     Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  RefreshFunctionName:
+    Description: The geocode-refresh Lambda (to run it by hand, see infra/README.md).
+    Value: !Ref RefreshFunction

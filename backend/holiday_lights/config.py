@@ -82,6 +82,8 @@ class Limits:
         Most candidates returned by a lookup.
     request_body_max_bytes : int
         Largest accepted request body.
+    nearby_duplicate_meters : int
+        Displays this close to a candidate place are offered as possible duplicates.
     """
 
     note_max_chars: int
@@ -91,6 +93,7 @@ class Limits:
     summary_max_chars: int
     geocode_max_candidates: int
     request_body_max_bytes: int
+    nearby_duplicate_meters: int
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,8 @@ class ApiConfig:
         Secrets Manager ID of the app secrets (IP-hash salt, origin header).
     alert_topic_arn : str
         SNS topic for owner alerts.
+    metrics_namespace : str
+        CloudWatch namespace of the custom metrics.
     rate_limits : Mapping of RateAction to int
         Hourly request limit per client for each action.
     shared : SharedSettings
@@ -145,7 +150,42 @@ class ApiConfig:
     google_secret_id: str
     app_secret_id: str
     alert_topic_arn: str
+    metrics_namespace: str
     rate_limits: Mapping[RateAction, int]
+    shared: SharedSettings
+
+
+@dataclass(frozen=True)
+class RefreshConfig:
+    """Configuration for the ``geocode-refresh`` Lambda (PLAN §7.3).
+
+    Parameters
+    ----------
+    stage : str
+        Deployment stage, ``dev`` or ``prod``.
+    table_name : str
+        DynamoDB table name.
+    google_secret_id : str
+        Secrets Manager ID of the Google keys.
+    alert_topic_arn : str
+        SNS topic for owner alerts.
+    metrics_namespace : str
+        CloudWatch namespace of the custom metrics.
+    max_coord_age_days : int
+        Coordinates older than this are looked up again; below Google's 30-day limit.
+    max_lookups_per_run : int
+        Most Google lookups in one run, so a backlog can't use up the daily cap visitors share.
+    shared : SharedSettings
+        The shared settings.
+    """
+
+    stage: str
+    table_name: str
+    google_secret_id: str
+    alert_topic_arn: str
+    metrics_namespace: str
+    max_coord_age_days: int
+    max_lookups_per_run: int
     shared: SharedSettings
 
 
@@ -247,6 +287,7 @@ def load_shared_settings(path: Path | None = None) -> SharedSettings:
             summary_max_chars=_int(limits, "summaryMaxChars"),
             geocode_max_candidates=_int(limits, "geocodeMaxCandidates"),
             request_body_max_bytes=_int(limits, "requestBodyMaxBytes"),
+            nearby_duplicate_meters=_int(limits, "nearbyDuplicateMeters"),
         ),
         report_reasons=tuple(reasons),
     )
@@ -258,6 +299,18 @@ def _env(environ: Mapping[str, str], name: str) -> str:
     if not value:
         raise ConfigError(f"environment variable {name} is not set")
     return value
+
+
+def _env_positive_int(environ: Mapping[str, str], name: str) -> int:
+    """Return a required positive-integer environment variable, or raise ConfigError."""
+    message = f"environment variable {name} must be a positive integer"
+    try:
+        number = int(_env(environ, name))
+    except ValueError as exc:
+        raise ConfigError(message) from exc
+    if number <= 0:
+        raise ConfigError(message)
+    return number
 
 
 def parse_rate_limits(raw: str) -> dict[RateAction, int]:
@@ -321,6 +374,38 @@ def load_api_config(environ: Mapping[str, str] | None = None) -> ApiConfig:
         google_secret_id=_env(env, "GOOGLE_SECRET_ID"),
         app_secret_id=_env(env, "APP_SECRET_ID"),
         alert_topic_arn=_env(env, "ALERT_TOPIC_ARN"),
+        metrics_namespace=_env(env, "METRICS_NAMESPACE"),
         rate_limits=parse_rate_limits(_env(env, "RATE_LIMITS")),
+        shared=load_shared_settings(),
+    )
+
+
+def load_refresh_config(environ: Mapping[str, str] | None = None) -> RefreshConfig:
+    """Build the ``geocode-refresh`` Lambda configuration from the environment and the shared settings.
+
+    Parameters
+    ----------
+    environ : Mapping of str to str or None, optional
+        Environment to read; defaults to ``os.environ``.
+
+    Returns
+    -------
+    RefreshConfig
+        The configuration.
+
+    Raises
+    ------
+    ConfigError
+        If a required variable is missing or invalid.
+    """
+    env = os.environ if environ is None else environ
+    return RefreshConfig(
+        stage=_env(env, "STAGE"),
+        table_name=_env(env, "TABLE_NAME"),
+        google_secret_id=_env(env, "GOOGLE_SECRET_ID"),
+        alert_topic_arn=_env(env, "ALERT_TOPIC_ARN"),
+        metrics_namespace=_env(env, "METRICS_NAMESPACE"),
+        max_coord_age_days=_env_positive_int(env, "MAX_COORD_AGE_DAYS"),
+        max_lookups_per_run=_env_positive_int(env, "MAX_LOOKUPS_PER_RUN"),
         shared=load_shared_settings(),
     )

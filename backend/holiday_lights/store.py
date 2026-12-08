@@ -14,7 +14,11 @@ from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
-    from mypy_boto3_dynamodb.type_defs import AttributeValueTypeDef, TransactWriteItemTypeDef
+    from mypy_boto3_dynamodb.type_defs import (
+        AttributeValueTypeDef,
+        QueryInputTypeDef,
+        TransactWriteItemTypeDef,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +27,16 @@ SEASON_PREFIX = "SEASON#"
 DISPLAY_PREFIX = "DISPLAY#"
 NOTE_MARKER = "#NOTE#"
 REPORTS_PREFIX = "REPORTS#"
+# Every block shares one partition, so the CLI lists them with a Query and the API checks one with a GetItem.
+BLOCKS_PK = "BLOCKS"
 ID_RANDOM_BYTES = 4
 ID_TIME_FORMAT = "%Y%m%dT%H%M%S%fZ"
 ISO_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 CONDITION_FAILED = "ConditionalCheckFailed"
 ITEM_NOT_EXISTS = "attribute_not_exists(PK)"
+ITEM_EXISTS = "attribute_exists(PK)"
+# The display attributes that hold Google content (PLAN §8.3); all three are present, or none.
+COORDINATE_ATTRIBUTES = ("lat", "lng", "geocodedAt")
 
 Item = dict[str, "AttributeValueTypeDef"]
 
@@ -42,6 +51,7 @@ class ItemKind(StrEnum):
     DISPLAY = "display"
     NOTE = "note"
     REPORT = "report"
+    BLOCK = "block"
 
 
 class Visibility(StrEnum):
@@ -61,21 +71,37 @@ class AddNoteOutcome(StrEnum):
 
 
 @dataclass(frozen=True)
+class Coordinates:
+    """A location from Google. It is Google content, kept at most 30 days, so it carries ``geocoded_at``.
+
+    Parameters
+    ----------
+    lat, lng : float
+        Location in decimal degrees.
+    geocoded_at : datetime
+        When Google returned it; the refresh job renews it before it is 30 days old (PLAN §7.3, §8.3).
+    """
+
+    lat: float
+    lng: float
+    geocoded_at: datetime
+
+
+@dataclass(frozen=True)
 class Display:
-    """A display in one season. Coordinates are Google content and carry ``geocoded_at`` (PLAN §8.3).
+    """A display in one season.
 
     Parameters
     ----------
     place_id : str
         Google place ID; the display's key.
-    lat, lng : float
-        Location from Google.
-    geocoded_at : datetime
-        When the coordinates were fetched.
+    coords : Coordinates or None
+        Location from Google. None only for a hidden display whose place ID Google retired: its coordinates
+        could no longer be refreshed, so they were removed (PLAN §7.3).
     status : Visibility
         Shown or hidden.
     note_count : int
-        Notes ever added (hidden ones included); enforces the per-display limit.
+        Notes it holds (hidden ones included); enforces the per-display limit.
     photo_count : int
         Approved photos.
     created_at : datetime
@@ -85,14 +111,24 @@ class Display:
     """
 
     place_id: str
-    lat: float
-    lng: float
-    geocoded_at: datetime
+    coords: Coordinates | None
     status: Visibility
     note_count: int
     photo_count: int
     created_at: datetime
     client_hash: str
+
+    def map_coords(self) -> Coordinates | None:
+        """Return where the display is shown on the map, or None if it is not shown.
+
+        Returns
+        -------
+        Coordinates or None
+            The coordinates of a visible display; None for a hidden one, or one without coordinates.
+        """
+        if self.status is not Visibility.VISIBLE:
+            return None
+        return self.coords
 
 
 @dataclass(frozen=True)
@@ -189,6 +225,25 @@ class Report:
     resolved: bool = False
 
 
+@dataclass(frozen=True)
+class Block:
+    """A client the owner has blocked from every write.
+
+    Parameters
+    ----------
+    client_hash : str
+        Hashed client IP (the salt changes each season, so a block lasts at most a season).
+    reason : str
+        The owner's note on why.
+    created_at : datetime
+        When it was added.
+    """
+
+    client_hash: str
+    reason: str
+    created_at: datetime
+
+
 def new_item_id(now: datetime) -> str:
     """Return a new ID that sorts by creation time.
 
@@ -276,6 +331,22 @@ def note_sk(place_id: str, note_id: str) -> str:
     return f"{display_sk(place_id)}{NOTE_MARKER}{note_id}"
 
 
+def reports_pk(season: int) -> str:
+    """Return the partition key of a season's reports.
+
+    Parameters
+    ----------
+    season : int
+        Season year.
+
+    Returns
+    -------
+    str
+        ``REPORTS#<yyyy>``.
+    """
+    return f"{REPORTS_PREFIX}{season}"
+
+
 def _s(value: str) -> AttributeValueTypeDef:
     """Wrap a string attribute."""
     return {"S": value}
@@ -309,20 +380,22 @@ def _get_n(item: Mapping[str, AttributeValueTypeDef], key: str) -> str:
 
 def _display_item(season: int, display: Display) -> Item:
     """Map a display to a DynamoDB item."""
-    return {
+    item: Item = {
         "PK": _s(season_pk(season)),
         "SK": _s(display_sk(display.place_id)),
         "kind": _s(ItemKind.DISPLAY),
         "placeId": _s(display.place_id),
-        "lat": _n(display.lat),
-        "lng": _n(display.lng),
-        "geocodedAt": _s(iso_utc(display.geocoded_at)),
         "status": _s(display.status),
         "noteCount": _n(display.note_count),
         "photoCount": _n(display.photo_count),
         "createdAt": _s(iso_utc(display.created_at)),
         "clientHash": _s(display.client_hash),
     }
+    if display.coords is not None:
+        item["lat"] = _n(display.coords.lat)
+        item["lng"] = _n(display.coords.lng)
+        item["geocodedAt"] = _s(iso_utc(display.coords.geocoded_at))
+    return item
 
 
 def _note_item(season: int, note: Note) -> Item:
@@ -343,7 +416,7 @@ def _note_item(season: int, note: Note) -> Item:
 def _report_item(report: Report) -> Item:
     """Map a report to a DynamoDB item."""
     item: Item = {
-        "PK": _s(f"{REPORTS_PREFIX}{report.season}"),
+        "PK": _s(reports_pk(report.season)),
         "SK": _s(report.report_id),
         "kind": _s(ItemKind.REPORT),
         "placeId": _s(report.place_id),
@@ -360,13 +433,25 @@ def _report_item(report: Report) -> Item:
     return item
 
 
+def _parse_coords(item: Mapping[str, AttributeValueTypeDef]) -> Coordinates | None:
+    """Read a display's coordinates: all three attributes, or None when all are absent."""
+    present = [name for name in COORDINATE_ATTRIBUTES if name in item]
+    if not present:
+        return None
+    if len(present) != len(COORDINATE_ATTRIBUTES):
+        raise StoreDataError(f"display has only some coordinate attributes: {present}")
+    return Coordinates(
+        lat=float(_get_n(item, "lat")),
+        lng=float(_get_n(item, "lng")),
+        geocoded_at=_parse_iso(_get_s(item, "geocodedAt")),
+    )
+
+
 def _parse_display(item: Mapping[str, AttributeValueTypeDef]) -> Display:
     """Map a DynamoDB item to a display."""
     return Display(
         place_id=_get_s(item, "placeId"),
-        lat=float(_get_n(item, "lat")),
-        lng=float(_get_n(item, "lng")),
-        geocoded_at=_parse_iso(_get_s(item, "geocodedAt")),
+        coords=_parse_coords(item),
         status=Visibility(_get_s(item, "status")),
         note_count=int(_get_n(item, "noteCount")),
         photo_count=int(_get_n(item, "photoCount")),
@@ -403,13 +488,42 @@ def _parse_report(season: int, item: Mapping[str, AttributeValueTypeDef]) -> Rep
     )
 
 
+def _block_item(block: Block) -> Item:
+    """Map a block to a DynamoDB item."""
+    return {
+        "PK": _s(BLOCKS_PK),
+        "SK": _s(block.client_hash),
+        "kind": _s(ItemKind.BLOCK),
+        "reason": _s(block.reason),
+        "createdAt": _s(iso_utc(block.created_at)),
+    }
+
+
+def _parse_block(item: Mapping[str, AttributeValueTypeDef]) -> Block:
+    """Map a DynamoDB item to a block."""
+    return Block(
+        client_hash=_get_s(item, "SK"),
+        reason=_get_s(item, "reason"),
+        created_at=_parse_iso(_get_s(item, "createdAt")),
+    )
+
+
+def _cancellation_codes(error: ClientError) -> list[str | None]:
+    """Return the cancellation code of each item of a cancelled transaction, in order."""
+    reasons = error.response.get("CancellationReasons", [])
+    if not isinstance(reasons, list):
+        return []
+    codes: list[str | None] = []
+    for reason in reasons:
+        code = reason.get("Code") if isinstance(reason, dict) else None
+        codes.append(code if isinstance(code, str) else None)
+    return codes
+
+
 def _first_cancellation_code(error: ClientError) -> str | None:
     """Return the cancellation code of a transaction's first item, if any."""
-    reasons = error.response.get("CancellationReasons", [])
-    if isinstance(reasons, list) and reasons and isinstance(reasons[0], dict):
-        code = reasons[0].get("Code")
-        return code if isinstance(code, str) else None
-    return None
+    codes = _cancellation_codes(error)
+    return codes[0] if codes else None
 
 
 class Store:
@@ -427,30 +541,37 @@ class Store:
         self._client = client
         self._table = table_name
 
-    def _query(self, pk: str, sk_prefix: str | None = None) -> Iterator[dict[str, AttributeValueTypeDef]]:
-        """Yield every item in a partition, optionally under a sort-key prefix, following pages."""
-        values: dict[str, AttributeValueTypeDef] = {":pk": _s(pk)}
+    def _query(
+        self,
+        pk: str,
+        sk_prefix: str | None = None,
+        *,
+        filter_expression: str | None = None,
+        names: Mapping[str, str] | None = None,
+        values: Mapping[str, AttributeValueTypeDef] | None = None,
+    ) -> Iterator[dict[str, AttributeValueTypeDef]]:
+        """Yield every item in a partition, optionally under a sort-key prefix and a filter, page by page."""
+        all_values: dict[str, AttributeValueTypeDef] = {":pk": _s(pk), **(values or {})}
         condition = "PK = :pk"
         if sk_prefix is not None:
             condition += " AND begins_with(SK, :prefix)"
-            values[":prefix"] = _s(sk_prefix)
-        start_key: dict[str, AttributeValueTypeDef] | None = None
+            all_values[":prefix"] = _s(sk_prefix)
+        request: QueryInputTypeDef = {
+            "TableName": self._table,
+            "KeyConditionExpression": condition,
+            "ExpressionAttributeValues": all_values,
+        }
+        if filter_expression is not None:
+            request["FilterExpression"] = filter_expression
+        if names:
+            request["ExpressionAttributeNames"] = dict(names)
         while True:
-            if start_key is None:
-                page = self._client.query(
-                    TableName=self._table, KeyConditionExpression=condition, ExpressionAttributeValues=values
-                )
-            else:
-                page = self._client.query(
-                    TableName=self._table,
-                    KeyConditionExpression=condition,
-                    ExpressionAttributeValues=values,
-                    ExclusiveStartKey=start_key,
-                )
+            page = self._client.query(**request)
             yield from page["Items"]
             start_key = page.get("LastEvaluatedKey")
             if not start_key:
                 return
+            request["ExclusiveStartKey"] = start_key
 
     @staticmethod
     def _group(items: Iterator[dict[str, AttributeValueTypeDef]], place_id: str | None) -> list[DisplayEntry]:
@@ -680,7 +801,40 @@ class Store:
         list of Report
             The reports.
         """
-        return [_parse_report(season, item) for item in self._query(f"{REPORTS_PREFIX}{season}")]
+        return [_parse_report(season, item) for item in self._query(reports_pk(season))]
+
+    def resolve_report(self, season: int, report_id: str) -> bool:
+        """Mark a report as dealt with.
+
+        Parameters
+        ----------
+        season : int
+            Season the report was made in.
+        report_id : str
+            The report's ID.
+
+        Returns
+        -------
+        bool
+            False if the report does not exist.
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        try:
+            self._client.update_item(
+                TableName=self._table,
+                Key={"PK": _s(reports_pk(season)), "SK": _s(report_id)},
+                UpdateExpression="SET resolved = :true",
+                ConditionExpression=ITEM_EXISTS,
+                ExpressionAttributeValues={":true": {"BOOL": True}},
+            )
+        except self._client.exceptions.ConditionalCheckFailedException:
+            return False
+        logger.info("store.update op=resolve_report season=%d report_id=%s", season, report_id)
+        return True
 
     def set_status(self, season: int, sort_key: str, status: Visibility) -> bool:
         """Show or hide a display or note.
@@ -719,6 +873,283 @@ class Store:
         old = response.get("Attributes", {}).get("status", {}).get("S")
         logger.info("store.status season=%d sk=%s from=%s to=%s", season, sort_key, old, status)
         return True
+
+    def stale_displays(self, season: int, fetched_before: datetime) -> list[Display]:
+        """Return a season's displays whose coordinates were fetched before a moment, hidden ones included.
+
+        One Query on the season's display keys; notes share the key prefix, so the filter drops them, along
+        with displays that have no coordinates.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        fetched_before : datetime
+            Coordinates fetched before this moment are stale.
+
+        Returns
+        -------
+        list of Display
+            The stale displays, in key order.
+
+        Raises
+        ------
+        StoreDataError
+            If a stored display is malformed.
+        botocore.exceptions.ClientError
+            On a DynamoDB error.
+        """
+        items = self._query(
+            season_pk(season),
+            DISPLAY_PREFIX,
+            filter_expression="#kind = :display AND geocodedAt < :cutoff",
+            names={"#kind": "kind"},
+            values={":display": _s(ItemKind.DISPLAY), ":cutoff": _s(iso_utc(fetched_before))},
+        )
+        return [_parse_display(item) for item in items]
+
+    def update_coordinates(self, season: int, place_id: str, coords: Coordinates, previous: datetime) -> bool:
+        """Replace a display's coordinates, unless they changed since they were read.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        place_id : str
+            The display's place ID.
+        coords : Coordinates
+            The new coordinates.
+        previous : datetime
+            ``geocoded_at`` of the coordinates being replaced.
+
+        Returns
+        -------
+        bool
+            False if the display was deleted, retired or refreshed in the meantime (nothing written).
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        try:
+            self._client.update_item(
+                TableName=self._table,
+                Key={"PK": _s(season_pk(season)), "SK": _s(display_sk(place_id))},
+                UpdateExpression="SET lat = :lat, lng = :lng, geocodedAt = :at",
+                ConditionExpression="geocodedAt = :previous",
+                ExpressionAttributeValues={
+                    ":lat": _n(coords.lat),
+                    ":lng": _n(coords.lng),
+                    ":at": _s(iso_utc(coords.geocoded_at)),
+                    ":previous": _s(iso_utc(previous)),
+                },
+            )
+        except self._client.exceptions.ConditionalCheckFailedException:
+            logger.info("store.coords_changed season=%d place_id=%s", season, place_id)
+            return False
+        logger.info("store.update op=update_coordinates season=%d place_id=%s", season, place_id)
+        return True
+
+    def retire_display(self, season: int, place_id: str, previous: datetime) -> bool:
+        """Hide a display whose place ID Google retired, and remove the coordinates it can no longer refresh.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        place_id : str
+            The retired place ID.
+        previous : datetime
+            ``geocoded_at`` of the coordinates being removed.
+
+        Returns
+        -------
+        bool
+            False if the display was deleted, retired or refreshed in the meantime (nothing written).
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        try:
+            response = self._client.update_item(
+                TableName=self._table,
+                Key={"PK": _s(season_pk(season)), "SK": _s(display_sk(place_id))},
+                UpdateExpression="SET #status = :hidden REMOVE " + ", ".join(COORDINATE_ATTRIBUTES),
+                ConditionExpression="geocodedAt = :previous",
+                ExpressionAttributeNames={"#status": "status"},
+                ExpressionAttributeValues={
+                    ":hidden": _s(Visibility.HIDDEN),
+                    ":previous": _s(iso_utc(previous)),
+                },
+                ReturnValues="UPDATED_OLD",
+            )
+        except self._client.exceptions.ConditionalCheckFailedException:
+            logger.info("store.coords_changed season=%d place_id=%s", season, place_id)
+            return False
+        old = response.get("Attributes", {}).get("status", {}).get("S")
+        logger.info(
+            "store.status op=retire_display season=%d place_id=%s from=%s to=%s coords=removed",
+            season,
+            place_id,
+            old,
+            Visibility.HIDDEN,
+        )
+        return True
+
+    def delete_display(self, season: int, place_id: str) -> int:
+        """Delete a display and everything stored under it (its notes).
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        place_id : str
+            The display's place ID.
+
+        Returns
+        -------
+        int
+            Items deleted; 0 if there was no such display.
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            On a DynamoDB error; whatever was already deleted stays deleted, and the display goes last.
+        """
+        pk = season_pk(season)
+        sort_keys = [
+            _get_s(item, "SK")
+            for item in self._query(pk, display_sk(place_id))
+            if _get_opt_s(item, "placeId") == place_id
+        ]
+        # Children first: if a call fails part way, the display is still there to delete again.
+        for sort_key in sorted(sort_keys, key=len, reverse=True):
+            self._client.delete_item(TableName=self._table, Key={"PK": _s(pk), "SK": _s(sort_key)})
+            logger.info("store.delete season=%d sk=%s", season, sort_key)
+        return len(sort_keys)
+
+    def delete_note(self, season: int, place_id: str, note_id: str) -> bool:
+        """Delete a note and take it off its display's count, atomically.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        place_id : str
+            The display's place ID.
+        note_id : str
+            The note's ID.
+
+        Returns
+        -------
+        bool
+            False if the note or its display does not exist (nothing written).
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        pk = _s(season_pk(season))
+        items: list[TransactWriteItemTypeDef] = [
+            {
+                "Delete": {
+                    "TableName": self._table,
+                    "Key": {"PK": pk, "SK": _s(note_sk(place_id, note_id))},
+                    "ConditionExpression": ITEM_EXISTS,
+                }
+            },
+            {
+                "Update": {
+                    "TableName": self._table,
+                    "Key": {"PK": pk, "SK": _s(display_sk(place_id))},
+                    "UpdateExpression": "ADD noteCount :minus_one",
+                    "ConditionExpression": ITEM_EXISTS,
+                    "ExpressionAttributeValues": {":minus_one": _n(-1)},
+                }
+            },
+        ]
+        try:
+            self._client.transact_write_items(TransactItems=items)
+        except self._client.exceptions.TransactionCanceledException as exc:
+            if CONDITION_FAILED in _cancellation_codes(exc):
+                return False
+            raise
+        logger.info("store.delete op=delete_note season=%d place_id=%s note_id=%s", season, place_id, note_id)
+        return True
+
+    def put_block(self, block: Block) -> None:
+        """Block a client from every write (replacing any earlier block of it).
+
+        Parameters
+        ----------
+        block : Block
+            The block.
+        """
+        self._client.put_item(TableName=self._table, Item=_block_item(block))
+        logger.info("store.put op=block client=%s", block.client_hash)
+
+    def delete_block(self, client_hash: str) -> bool:
+        """Remove a client's block.
+
+        Parameters
+        ----------
+        client_hash : str
+            Hashed client IP.
+
+        Returns
+        -------
+        bool
+            False if the client was not blocked.
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        try:
+            self._client.delete_item(
+                TableName=self._table,
+                Key={"PK": _s(BLOCKS_PK), "SK": _s(client_hash)},
+                ConditionExpression=ITEM_EXISTS,
+            )
+        except self._client.exceptions.ConditionalCheckFailedException:
+            return False
+        logger.info("store.delete op=unblock client=%s", client_hash)
+        return True
+
+    def is_blocked(self, client_hash: str) -> bool:
+        """Return whether a client is blocked.
+
+        Parameters
+        ----------
+        client_hash : str
+            Hashed client IP.
+
+        Returns
+        -------
+        bool
+            True if the owner blocked it.
+        """
+        response = self._client.get_item(
+            TableName=self._table,
+            Key={"PK": _s(BLOCKS_PK), "SK": _s(client_hash)},
+            ProjectionExpression="PK",
+        )
+        return "Item" in response
+
+    def blocks(self) -> list[Block]:
+        """Return every blocked client, by client hash.
+
+        Returns
+        -------
+        list of Block
+            The blocks.
+        """
+        return [_parse_block(item) for item in self._query(BLOCKS_PK)]
 
     def increment_counter(self, pk: str, sk: str, expires_at: int) -> int:
         """Add one to a counter item and return the new count.
