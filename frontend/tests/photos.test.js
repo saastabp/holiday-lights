@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { photosLabel } from '../js/format.js';
 import { fitWithin } from '../js/image-size.js';
 import { mediaUrl } from '../js/links.js';
+import { shouldPoll } from '../js/polling.js';
 
 const MAX_EDGE = 2048;
 
@@ -43,6 +44,22 @@ test('photo paths resolve against the API origin and name no other host', () => 
   );
   assert.equal(mediaUrl('//evil.example/x.jpg', '/api', 'https://kauaiholidaylights.com/'), null);
   assert.equal(mediaUrl('https://evil.example/x.jpg', '/api', 'https://kauaiholidaylights.com/'), null);
+});
+
+test('the panel polls only for recent uploads that are being checked', () => {
+  const now = 1_000_000;
+  const windowMs = 60000;
+  const checking = (sentAgoMs) => ({ status: 'checking', sentAt: now - sentAgoMs });
+  assert.equal(shouldPoll([], now, windowMs), false);
+  assert.equal(shouldPoll([checking(5000)], now, windowMs), true);
+  // Not yet sent, failed, or still uploading: nothing to look for.
+  assert.equal(shouldPoll([{ status: 'uploading', sentAt: null }], now, windowMs), false);
+  assert.equal(shouldPoll([{ status: 'failed', sentAt: now - 1000 }], now, windowMs), false);
+  // The window ends a minute after the upload: an owner's review can take hours.
+  assert.equal(shouldPoll([checking(windowMs - 1)], now, windowMs), true);
+  assert.equal(shouldPoll([checking(windowMs)], now, windowMs), false);
+  // The newest upload being checked keeps it going.
+  assert.equal(shouldPoll([checking(windowMs * 2), checking(1000)], now, windowMs), true);
 });
 
 test('photo count label is empty for none', () => {

@@ -55,6 +55,8 @@ export class MapView {
       gestureHandling: 'greedy',
       disableDefaultUI: true,
       zoomControl: true,
+      // Middle of the right edge, clear of the "+ Add lights" button at the bottom right.
+      zoomControlOptions: { position: libs.core.ControlPosition.INLINE_END_BLOCK_CENTER },
     });
     /** @type {Map<string, MarkerEntry>} */
     this.markers = new Map();

@@ -263,8 +263,9 @@ depend on them.
   are converted by the browser (check on a device).
 - Upload with the presigned POST (§6), with progress shown; a failed upload can be retried by the user.
 - After upload the uploader sees "Thanks! Your photo will appear after a quick check." Their own photo shows
-  on their screen straight away, marked "Checking…", until it's approved. Rejected photos simply don't
-  appear.
+  on their screen straight away, marked "Checking…", until it's approved. While the panel is open it looks
+  again every 5 seconds for a minute after the upload, so a photo Claude approves appears by itself; one
+  waiting for the owner shows when the panel is reopened. Rejected photos simply don't appear.
 
 ### 5.6 Brand
 

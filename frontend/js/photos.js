@@ -48,6 +48,7 @@ const REQUEST_FAILED = 'Could not start the upload.';
  * @property {string | null} message Why it failed; safe to show.
  * @property {boolean} retryable
  * @property {string | null} photoId Once a target was issued.
+ * @property {number | null} sentAt When it finished uploading (ms since the epoch).
  */
 
 /**
@@ -305,6 +306,7 @@ export class PhotoUploads {
         message: null,
         retryable: false,
         photoId: null,
+        sentAt: null,
       },
       jpeg: null,
       target: null,
@@ -377,6 +379,7 @@ export class PhotoUploads {
     }
     entry.status = 'checking';
     entry.progress = 1;
+    entry.sentAt = Date.now();
     this.onChange(entry.placeId);
     return true;
   }

@@ -8,6 +8,7 @@ import { notesLabel, photosLabel } from './format.js';
 import { directionsUrl } from './links.js';
 import { log } from './log.js';
 import { PhotoError } from './photos.js';
+import { shouldPoll } from './polling.js';
 import { charsLeft, normalizeText } from './text.js';
 import { toast } from './toast.js';
 
@@ -16,6 +17,10 @@ const ADDRESS_FIELDS = ['formattedAddress'];
 const PHOTO_ALT = 'Photo of these holiday lights';
 const PHOTOS_SENT = 'Thanks! Your photo will appear after a quick check.';
 const PERCENT = 100;
+// While the visitor's photos are being checked, look for their approval this often, until this long after
+// the last one was sent (see polling.js).
+const POLL_INTERVAL_MS = 5000;
+const POLL_WINDOW_MS = 60000;
 /** @type {Record<import('./photos.js').UploadStatus, string>} */
 const UPLOAD_STATUS = {
   preparing: 'Preparing…',
@@ -76,6 +81,10 @@ export class DisplayDetailsView {
     this.requestToken = 0;
     /** The list of the visitor's uploads in the open panel, if any. @type {HTMLUListElement | null} */
     this.uploadList = null;
+    /** The open panel's approved photos, replaced when a poll finds new ones. @type {HTMLElement | null} */
+    this.galleryNode = null;
+    /** The next look for approvals, while one is due. @type {number | null} */
+    this.pollTimer = null;
     byId('panel-close', HTMLButtonElement).addEventListener('click', () => this.options.onClose());
     this.panel.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
@@ -149,6 +158,8 @@ export class DisplayDetailsView {
     this.panel.hidden = false;
     this.panelTitle.textContent = 'Holiday lights';
     this.uploadList = null;
+    this.galleryNode = null;
+    this.stopPolling();
     this.panelBody.replaceChildren(el('p', { className: 'muted', text: 'Loading…' }));
     byId('panel-close', HTMLButtonElement).focus();
     const token = ++this.requestToken;
@@ -229,8 +240,9 @@ export class DisplayDetailsView {
 
     const isCurrent = this.options.season().isCurrent;
     this.uploadList = el('ul', { className: 'uploads', attrs: { 'aria-label': 'Your photos' } });
+    this.galleryNode = this.gallery(display.placeId, details.photos);
     /** @type {HTMLElement[]} */
-    const children = [links, el('h3', { text: 'Photos' }), this.gallery(display.placeId, details.photos)];
+    const children = [links, el('h3', { text: 'Photos' }), this.galleryNode];
     children.push(this.uploadList);
     if (isCurrent) {
       children.push(this.photoPicker(display));
@@ -242,6 +254,7 @@ export class DisplayDetailsView {
     children.push(report);
     this.panelBody.replaceChildren(...children);
     this.renderUploads(display.placeId);
+    this.schedulePoll();
   }
 
   /**
@@ -274,10 +287,65 @@ export class DisplayDetailsView {
         ]),
       );
     }
+    // The IDs shown, so a poll can tell whether anything changed.
+    const ids = photos.map((photo) => photo.id).join(',');
     if (items.length === 0) {
-      return el('p', { className: 'muted', text: 'No photos yet.' });
+      return el('p', { className: 'muted', text: 'No photos yet.', attrs: { 'data-ids': ids } });
     }
-    return el('ul', { className: 'photos', attrs: { 'aria-label': 'Photos' } }, items);
+    return el('ul', { className: 'photos', attrs: { 'aria-label': 'Photos', 'data-ids': ids } }, items);
+  }
+
+  /** Look again for approvals in a few seconds, while any of the open panel's uploads is being checked. */
+  schedulePoll() {
+    if (this.pollTimer !== null || !this.current || this.panel.hidden) {
+      return;
+    }
+    const { placeId } = this.current;
+    if (!shouldPoll(this.options.uploads.forDisplay(placeId), Date.now(), POLL_WINDOW_MS)) {
+      return;
+    }
+    this.pollTimer = window.setTimeout(() => {
+      this.pollTimer = null;
+      void this.poll(placeId);
+    }, POLL_INTERVAL_MS);
+  }
+
+  stopPolling() {
+    if (this.pollTimer !== null) {
+      window.clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  /**
+   * Fetch the display again: show newly approved photos and clear their "Checking…". Only the gallery is
+   * replaced, and only if it changed, so a note being typed or the focus elsewhere in the panel is kept.
+   * @param {string} placeId
+   */
+  async poll(placeId) {
+    if (this.panel.hidden || this.current?.placeId !== placeId) {
+      return;
+    }
+    // A hidden tab skips its turn; the window keeps running, so polling still ends.
+    if (!document.hidden) {
+      const token = this.requestToken;
+      try {
+        const details = await api.getDisplay(placeId, this.options.season().season);
+        if (token !== this.requestToken) {
+          return;
+        }
+        this.options.uploads.settle(placeId, details.photos.map((photo) => photo.id));
+        const gallery = this.gallery(placeId, details.photos);
+        if (this.galleryNode && this.galleryNode.dataset.ids !== gallery.dataset.ids) {
+          this.galleryNode.replaceWith(gallery);
+          this.galleryNode = gallery;
+        }
+        this.renderUploads(placeId);
+      } catch (error) {
+        log.warn('Looking for approved photos failed', error);
+      }
+    }
+    this.schedulePoll();
   }
 
   /**
@@ -330,6 +398,7 @@ export class DisplayDetailsView {
   uploadsChanged(placeId) {
     if (!this.panel.hidden && this.current?.placeId === placeId) {
       this.renderUploads(placeId);
+      this.schedulePoll();
     }
   }
 
@@ -492,6 +561,8 @@ export class DisplayDetailsView {
     this.requestToken += 1;
     this.current = null;
     this.uploadList = null;
+    this.galleryNode = null;
+    this.stopPolling();
     this.card.hidden = true;
     this.panel.hidden = true;
   }
