@@ -265,7 +265,9 @@ depend on them.
 - After upload the uploader sees "Thanks! Your photo will appear after a quick check." Their own photo shows
   on their screen straight away, marked "Checking…", until it's approved. While the panel is open it looks
   again every 5 seconds for a minute after the upload, so a photo Claude approves appears by itself; one
-  waiting for the owner shows when the panel is reopened. Rejected photos simply don't appear.
+  waiting for the owner shows when the panel is reopened. Rejected photos simply don't appear. Once the
+  minute is up, a photo still unapproved reads "Not approved yet — it will appear here if it is.": the
+  page can't tell a rejected photo from one waiting for the owner, and that wording is true of both.
 
 ### 5.6 Brand
 

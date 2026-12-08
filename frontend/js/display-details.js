@@ -8,7 +8,7 @@ import { notesLabel, photosLabel } from './format.js';
 import { directionsUrl } from './links.js';
 import { log } from './log.js';
 import { PhotoError } from './photos.js';
-import { shouldPoll } from './polling.js';
+import { isOverdue, shouldPoll } from './polling.js';
 import { charsLeft, normalizeText } from './text.js';
 import { toast } from './toast.js';
 
@@ -28,6 +28,8 @@ const UPLOAD_STATUS = {
   checking: 'Checking…',
   failed: 'Not sent',
 };
+// Shown instead of "Checking…" once polling ends: true whether the photo was rejected or waits for review.
+const NOT_APPROVED_YET = 'Not approved yet — it will appear here if it is.';
 
 /** @typedef {import('./api.js').DisplaySummary} DisplaySummary */
 /** @typedef {import('./api.js').DisplayDetails} Details */
@@ -37,10 +39,12 @@ const UPLOAD_STATUS = {
 /**
  * Everything an upload's element shows apart from its progress; when this changes, the element is rebuilt.
  * @param {PhotoUpload} upload
+ * @param {boolean} overdue Still unapproved after polling ended (see polling.js).
  * @returns {string}
  */
-function uploadSignature(upload) {
-  return [upload.status, upload.preview ?? '', upload.message ?? '', String(upload.retryable)].join('|');
+function uploadSignature(upload, overdue) {
+  const shown = [upload.status, upload.preview ?? '', upload.message ?? '', upload.retryable, overdue];
+  return shown.map(String).join('|');
 }
 /** @typedef {import('./photos.js').PhotoUploads} PhotoUploads */
 /** @typedef {import('./photos.js').PhotoUpload} PhotoUpload */
@@ -346,6 +350,10 @@ export class DisplayDetailsView {
       }
     }
     this.schedulePoll();
+    if (this.pollTimer === null) {
+      // Polling is over: whatever is still being checked now says it isn't approved yet.
+      this.renderUploads(placeId);
+    }
   }
 
   /**
@@ -413,6 +421,7 @@ export class DisplayDetailsView {
       return;
     }
     const uploads = this.options.uploads.forDisplay(placeId);
+    const now = Date.now();
     /** @type {Map<string, HTMLElement>} */
     const existing = new Map();
     for (const child of Array.from(list.children)) {
@@ -421,17 +430,18 @@ export class DisplayDetailsView {
       }
     }
     uploads.forEach((upload, index) => {
+      const overdue = isOverdue(upload, now, POLL_WINDOW_MS);
       const old = existing.get(String(upload.key));
       /** @type {HTMLElement} */
       let item;
-      if (old && old.dataset.signature === uploadSignature(upload)) {
+      if (old && old.dataset.signature === uploadSignature(upload, overdue)) {
         item = old;
         const progress = item.querySelector('progress');
         if (progress) {
           progress.value = Math.round(upload.progress * PERCENT);
         }
       } else {
-        item = this.uploadItem(upload);
+        item = this.uploadItem(upload, overdue);
         old?.replaceWith(item);
       }
       const current = list.children.item(index);
@@ -448,15 +458,17 @@ export class DisplayDetailsView {
   /**
    * One of the visitor's uploads: its preview, where it is, and a retry button when it failed.
    * @param {PhotoUpload} upload
+   * @param {boolean} overdue Still unapproved after polling ended.
    * @returns {HTMLLIElement}
    */
-  uploadItem(upload) {
+  uploadItem(upload, overdue) {
     /** @type {HTMLElement[]} */
     const children = [];
     if (upload.preview) {
       children.push(el('img', { className: 'upload__preview', attrs: { src: upload.preview, alt: '' } }));
     }
-    const status = el('p', { className: 'upload__status', text: UPLOAD_STATUS[upload.status] });
+    const label = overdue ? NOT_APPROVED_YET : UPLOAD_STATUS[upload.status];
+    const status = el('p', { className: 'upload__status', text: label });
     const details = el('div', { className: 'upload__details' }, [status]);
     if (upload.status === 'uploading') {
       const progress = el('progress', { attrs: { max: String(PERCENT), 'aria-label': 'Upload progress' } });
@@ -472,7 +484,7 @@ export class DisplayDetailsView {
       }
     }
     children.push(details);
-    const attrs = { 'data-key': String(upload.key), 'data-signature': uploadSignature(upload) };
+    const attrs = { 'data-key': String(upload.key), 'data-signature': uploadSignature(upload, overdue) };
     return el('li', { className: `upload upload--${upload.status}`, attrs }, children);
   }
 

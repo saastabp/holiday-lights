@@ -208,7 +208,8 @@ export class PhotoUploads {
 
   /**
    * Forget uploads the API now lists as approved. Everything else stays until the page is reloaded:
-   * failures, so the visitor sees them, and rejected photos, which never appear, so their "Checking…".
+   * failures, so the visitor sees them, and rejected photos, which never appear (the panel relabels them
+   * once it stops polling).
    * @param {string} placeId
    * @param {string[]} approvedIds
    */

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { photosLabel } from '../js/format.js';
 import { fitWithin } from '../js/image-size.js';
 import { mediaUrl } from '../js/links.js';
-import { shouldPoll } from '../js/polling.js';
+import { isOverdue, shouldPoll } from '../js/polling.js';
 
 const MAX_EDGE = 2048;
 
@@ -60,6 +60,22 @@ test('the panel polls only for recent uploads that are being checked', () => {
   assert.equal(shouldPoll([checking(windowMs)], now, windowMs), false);
   // The newest upload being checked keeps it going.
   assert.equal(shouldPoll([checking(windowMs * 2), checking(1000)], now, windowMs), true);
+});
+
+test('a check outlasting the polling window is overdue, and only then', () => {
+  const now = 1_000_000;
+  const windowMs = 60000;
+  const sent = (status, agoMs) => ({ status, sentAt: now - agoMs });
+  assert.equal(isOverdue(sent('checking', windowMs - 1), now, windowMs), false);
+  assert.equal(isOverdue(sent('checking', windowMs), now, windowMs), true);
+  // Exactly when polling stops: one or the other, never both or neither.
+  for (const agoMs of [0, windowMs - 1, windowMs, windowMs * 3]) {
+    const upload = sent('checking', agoMs);
+    assert.notEqual(isOverdue(upload, now, windowMs), shouldPoll([upload], now, windowMs), `${agoMs}`);
+  }
+  // Only uploads being checked can be overdue.
+  assert.equal(isOverdue(sent('failed', windowMs * 2), now, windowMs), false);
+  assert.equal(isOverdue({ status: 'uploading', sentAt: null }, now, windowMs), false);
 });
 
 test('photo count label is empty for none', () => {
