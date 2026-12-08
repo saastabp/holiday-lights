@@ -989,10 +989,8 @@ Tests that write data run in dev only and clean up with the CLI.
   - tooling and tests: ruff, mypy, `tsc` checkJs, ESLint, cfn-lint, shellcheck; unit tests for the core
     paths;
   - checks: smoke tests on dev, then prod; a quick check on a phone.
-- **M2 — Right after launch:** *Status 2026-12-08: built and passing `scripts/check`, on branch
-  `m2-geocode-refresh`; not deployed yet. After deploying each stage, run the refresh job once by hand and
-  check the `HolidayLights` metrics appear (`infra/README.md`). Lighthouse is still to run, from Chrome
-  DevTools on the deployed site (§13).*
+- **M2 — Right after launch:** *Status 2026-12-08: deployed to dev and prod; the refresh job ran by hand in
+  both. Lighthouse is still to run, from Chrome DevTools on the deployed site (§13).*
   - the geocode-refresh job. **Deadline:** it must be running within 25 days of the first prod entry, which
     is 2027-01-01 if launch is 2026-12-08;
   - the remaining alarms and metrics, the nearby-duplicate check, the block list and the full CLI;
