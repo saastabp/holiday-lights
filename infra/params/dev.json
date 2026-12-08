@@ -17,7 +17,7 @@
   "rateLimitsPerHour": { "geocode": 30, "displays": 10, "notes": 20, "reports": 10, "photos": 20 },
   "corsOrigins": ["http://localhost:8000"],
   "monthlyBudgetUsd": "0",
-  "screeningMode": "manual",
+  "screeningMode": "claude",
   "anthropicFederationRuleId": "fdrl_01H4w38DHcUuLDeWG2V8mFCh",
   "anthropicOrganizationId": "ed2c86df-c614-4b83-843f-98775e81283e",
   "anthropicServiceAccountId": "svac_01N7BTZAZuMM5n7x7tKbS1vn"
