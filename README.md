@@ -66,7 +66,7 @@ scripts/moderate --stage prod reports                  # open reports, with IDs 
 scripts/moderate --stage prod resolve <reportId>       # mark one dealt with
 scripts/moderate --stage prod show <placeId>           # a display, its notes and photos, with author hashes
 scripts/moderate --stage prod hide display <placeId>   # or unhide; for a note: hide note <placeId> <noteId>
-scripts/moderate --stage prod photos                   # photos waiting for review, with 1-hour view links
+scripts/moderate --stage prod photos                   # waiting for review: 1-hour view links, approve/reject lines
 scripts/moderate --stage prod approve <placeId> <photoId> [--caption "…"]   # publish (re-encoded)
 scripts/moderate --stage prod reject <placeId> <photoId>
 scripts/moderate --stage prod delete note <placeId> <noteId>   # asks first; --yes to skip

@@ -17,6 +17,7 @@ import argparse
 import json
 import logging
 import re
+import shlex
 import sys
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -76,6 +77,8 @@ CLIENT_HASH_PATTERN = re.compile(rf"[0-9a-f]{{{CLIENT_HASH_HEX_CHARS}}}")
 CONFIRM_ANSWERS = ("y", "yes")
 # How long the link to a photo waiting for review works.
 REVIEW_LINK_SECONDS = 3600
+# How the owner runs this CLI from the repository root; used in the commands it prints.
+SCRIPT = "scripts/moderate"
 # A note's or photo's key needs the display's place ID and its own ID.
 CHILD_ID_ARGS = 2
 
@@ -342,13 +345,20 @@ def show_display(store: Store, season: int, place_id: str) -> None:
             _out(f"    {photo.caption}")
 
 
-def list_review_photos(backends: Backends, season: int) -> None:
-    """Print the photos waiting for review, each with a temporary link to look at it.
+def _command(stage: str, season: int, *words: str) -> str:
+    """Return a ready-to-paste command line for this CLI."""
+    return shlex.join([SCRIPT, "--stage", stage, "--season", str(season), *words])
+
+
+def list_review_photos(backends: Backends, stage: str, season: int) -> None:
+    """Print the photos waiting for review, each with a temporary link and the commands to decide it.
 
     Parameters
     ----------
     backends : Backends
         Table and media bucket.
+    stage : str
+        The stage, for the printed commands.
     season : int
         Season year.
     """
@@ -356,6 +366,7 @@ def list_review_photos(backends: Backends, season: int) -> None:
     if not photos:
         _out(f"No photos waiting for review in season {season}.")
         return
+    _out('Add --caption "…" to approve with your own caption; otherwise the suggested one, if any, is used.')
     for photo in photos:
         keys = photo_keys(season, photo.place_id, photo.photo_id)
         screening = photo.screening
@@ -367,6 +378,8 @@ def list_review_photos(backends: Backends, season: int) -> None:
         if photo.caption:
             _out(f"    suggested caption: {photo.caption}")
         _out(f"    view: {backends.media.presigned_get(keys.review, REVIEW_LINK_SECONDS)}")
+        _out(f"    approve: {_command(stage, season, 'approve', photo.place_id, photo.photo_id)}")
+        _out(f"    reject:  {_command(stage, season, 'reject', photo.place_id, photo.photo_id)}")
 
 
 def _caption(value: str | None, fallback: str | None) -> str | None:
@@ -686,7 +699,7 @@ def _commands(args: argparse.Namespace, season: int) -> Mapping[str, Callable[[B
         "show": lambda b: show_display(b.store, season, args.place_id),
         "hide": lambda b: set_visibility(b.store, season, args.target, args.ids, Visibility.HIDDEN),
         "unhide": lambda b: set_visibility(b.store, season, args.target, args.ids, Visibility.VISIBLE),
-        "photos": lambda b: list_review_photos(b, season),
+        "photos": lambda b: list_review_photos(b, args.stage, season),
         "approve": lambda b: approve_photo(b, season, args.place_id, args.photo_id, args.caption),
         "reject": lambda b: reject_photo(b, season, args.place_id, args.photo_id, datetime.now(UTC)),
         "delete": lambda b: delete_item(b, season, args.target, args.ids, args.yes),

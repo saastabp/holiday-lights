@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -207,6 +208,24 @@ def test_photos_lists_the_review_queue_with_view_links(store: Store, moderate: C
     review_key = photo_keys(2026, PLACE_ID, photo.photo_id).review
     assert f"https://{MEDIA_BUCKET}.s3.{REGION}.amazonaws.com/{review_key}?" in out
     assert len([line for line in out.splitlines() if line.startswith("    view: ")]) == 1
+
+
+def test_photos_prints_commands_the_cli_accepts(store: Store, moderate: Cli, capsys):
+    _add(store)
+    photo = _photo(store, PhotoStatus.REVIEW)
+    moderate("photos")
+    lines = capsys.readouterr().out.splitlines()
+    for command in ("approve", "reject"):
+        (line,) = [line for line in lines if line.startswith(f"    {command}:")]
+        words = shlex.split(line.split(":", 1)[1])
+        assert words[0] == "scripts/moderate"
+        args = build_parser().parse_args(words[1:])
+        assert (args.stage, args.season, args.command) == ("dev", 2026, command)
+        assert (args.place_id, args.photo_id) == (PLACE_ID, photo.photo_id)
+    # Pasting the printed line does what it says.
+    (approve,) = [line for line in lines if line.startswith("    approve:")]
+    moderate("approve", *shlex.split(approve.split(":", 1)[1])[-2:])
+    assert store.get_photo(2026, PLACE_ID, photo.photo_id).status is PhotoStatus.APPROVED  # type: ignore[union-attr]
 
 
 def test_approve_re_encodes_publishes_and_removes_the_review_copy(store: Store, moderate: Cli, capsys):

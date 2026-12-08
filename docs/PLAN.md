@@ -1106,10 +1106,20 @@ yes, even under an approval override, and each reports its tokens and cost.
   - the remaining unit tests; Lighthouse and accessibility checks.
 - **M3 — Photos:** *Status 2026-12-08: plan reviewed. Workload identity is set up for dev (§3.3); prod's
   service account and rule follow when M3 heads to prod.*
-  - *Built on branch `m3-photos` and passing `scripts/check`; not yet deployed. Both params files run
-    `screeningMode: manual`. Still to do: deploy dev, switch dev to `claude` and send one test photo (a paid
-    call, with the owner's yes), the side-by-side model run (§7.2), uploads from a phone (HEIC), then prod
-    with its own service account and rule.*
+  - *Built on branch `m3-photos` and passing `scripts/check`. Deployed to dev on 2026-12-08 in
+    `screeningMode: manual`.*
+  - *Checked on dev:*
+    - *uploads from a desktop (a PNG, converted to JPEG in the browser), from an iPhone's camera, and an
+      older iPhone library photo (HEIC);*
+    - *the processor and Pillow layer sending each photo to review;*
+    - *`scripts/moderate photos` and `approve` publishing through CloudFront's `/photos/*`;*
+    - *the panel's gallery and caption, and the panel clearing "Checking…" by itself;*
+    - *the zoom control moved clear of "+ Add lights".*
+  - *Still to do:*
+    - *switch dev to `claude` and send one test photo (the first real Workload Identity call; paid, with
+      the owner's yes);*
+    - *the side-by-side model run (§7.2);*
+    - *prod, with its own service account and rule.*
   - presign route and the media bucket rules;
   - the Pillow layer and the processor, with the build target moved to `aarch64-manylinux_2_28` (§7.2);
   - Claude screening via Workload Identity (setup steps in §9), after the side-by-side model run (§7.2);
