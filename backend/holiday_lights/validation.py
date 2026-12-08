@@ -18,6 +18,8 @@ from holiday_lights.web import CONTENT_TYPE_HEADER, Request
 
 # Google place IDs are URL-safe base64-like strings.
 PLACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{10,512}$")
+BYTES_PER_KB = 1024
+BYTES_PER_MB = BYTES_PER_KB * BYTES_PER_KB
 # IDs this app generates (note IDs, photo IDs).
 ITEM_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 SEASON_PATTERN = re.compile(r"^\d{4}$")
@@ -86,6 +88,19 @@ class AddNoteRequest:
     """
 
     text: str
+
+
+@dataclass(frozen=True)
+class PhotoUploadRequest:
+    """``POST /api/displays/{placeId}/photos``.
+
+    Parameters
+    ----------
+    sizes : tuple of int
+        Size in bytes of each file the browser will upload (an early check; S3 enforces the real limit).
+    """
+
+    sizes: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -365,6 +380,53 @@ def parse_add_note_request(body: Mapping[str, object], limits: Limits) -> AddNot
     if text is None:
         raise _invalid("The note is required.")
     return AddNoteRequest(text=text)
+
+
+def _photo_size(entry: object, limits: Limits) -> int:
+    """Check one ``files`` entry and return its size."""
+    if not isinstance(entry, dict):
+        raise _invalid("Each file must be an object.")
+    _check_fields(entry, frozenset({"contentType", "size"}))
+    if entry.get("contentType") != limits.photo_content_type:
+        raise _invalid(f"Photos must be uploaded as {limits.photo_content_type}.")
+    size = entry.get("size")
+    if not isinstance(size, int) or isinstance(size, bool):
+        raise _invalid("Each file needs its size in bytes.")
+    if not limits.photo_min_bytes <= size <= limits.photo_max_bytes:
+        raise _invalid(
+            f"A photo must be {limits.photo_min_bytes // BYTES_PER_KB} KB to "
+            f"{limits.photo_max_bytes // BYTES_PER_MB} MB."
+        )
+    return size
+
+
+def parse_photo_upload_request(body: Mapping[str, object], limits: Limits) -> PhotoUploadRequest:
+    """Validate a request for photo upload targets.
+
+    Parameters
+    ----------
+    body : Mapping of str to object
+        Parsed JSON body ``{files: [{contentType, size}]}``.
+    limits : Limits
+        Shared limits.
+
+    Returns
+    -------
+    PhotoUploadRequest
+        The request.
+
+    Raises
+    ------
+    ApiError
+        ``validation_failed`` for unknown fields, no files, too many, or a wrong type or size.
+    """
+    _check_fields(body, frozenset({"files"}))
+    files = body.get("files")
+    if not isinstance(files, list) or not files:
+        raise _invalid("List the photos to upload.")
+    if len(files) > limits.photos_per_request:
+        raise _invalid(f"Upload at most {limits.photos_per_request} photos at a time.")
+    return PhotoUploadRequest(sizes=tuple(_photo_size(entry, limits) for entry in files))
 
 
 def parse_report_request(

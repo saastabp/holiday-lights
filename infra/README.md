@@ -2,23 +2,31 @@
 
 Plain CloudFormation, deployed by the scripts in `scripts/` (PLAN §9). Deploys are run by the owner.
 
-- `artifacts.yaml` → stack `holiday-lights-artifacts`: the versioned bucket for Lambda code zips. Each stage
-  uploads to its own key (`code/<stage>/holiday-lights.zip`).
-- `stack.yaml` → stacks `holiday-lights-dev` and `holiday-lights-prod`: web bucket, CloudFront (security
-  headers, CSP, `www` redirect in prod), HTTP API, the `api` Lambda, the daily `geocode-refresh` Lambda and
-  its schedule, DynamoDB table, SNS alerts, alarms and, in prod, the AWS Budget. Values that are the same in
-  every stage (the metrics namespace, the refresh schedule and limits) are in its `Fixed` mapping.
+- `artifacts.yaml` → stack `holiday-lights-artifacts`: the versioned bucket for Lambda code zips and the
+  Pillow layer. Each stage uploads to its own keys (`code/<stage>/holiday-lights.zip`,
+  `layers/<stage>/pillow.zip`). `scripts/package` uploads the layer only when
+  `backend/requirements-layer.txt` (or the build target) changes, so an unchanged layer isn't republished.
+- `stack.yaml` → stacks `holiday-lights-dev` and `holiday-lights-prod`: web bucket, media bucket (uploads,
+  review copies and approved photos), CloudFront (the site, `/photos/*` and `/api/*`; security headers,
+  CSP, `www` redirect in prod), HTTP API, the `api` Lambda, the `photo-processor` Lambda with its Pillow
+  layer, the daily `geocode-refresh` Lambda and its schedule, DynamoDB table, SNS alerts, alarms and, in
+  prod, the AWS Budget. Values that are the same in every stage (the metrics namespace, the refresh
+  schedule and limits, the screening model and daily cap, the media expiry days) are in its `Fixed` mapping.
 - `params/<stage>.json`: every value that differs by stage. `scripts/deploy-infra` passes each one as a
   parameter; the template has no stage defaults.
+
+The media bucket's name, `holiday-lights-<stage>-media-<account>`, is also written out with `!Sub` where a
+reference would make a dependency cycle (the CSP, the `/photos/*` origin, the processor's role and
+environment). Keep those in step if the name ever changes.
 
 ## Before the first deploy
 
 - Set `alertEmail` in both params files; confirm the SNS subscription email after the deploy.
 - Check the account's Lambda concurrency limit
   (`aws lambda get-account-settings --query 'AccountLimit.ConcurrentExecutions'`). Lambda always keeps 10
-  unreserved, so with a limit of 10 set `apiReservedConcurrency` and `refreshReservedConcurrency` to `0`
-  (reserve nothing) until a Service Quotas increase is approved; then set 20 and 1 and redeploy. Both params
-  files are at `0` for now.
+  unreserved, so with a limit of 10 set `apiReservedConcurrency`, `refreshReservedConcurrency` and
+  `processorReservedConcurrency` to `0` (reserve nothing) until a Service Quotas increase is approved; then
+  set 20, 1 and 3 and redeploy. Both params files are at `0` for now.
 
 ## After the first deploy
 
@@ -50,6 +58,21 @@ AWS_MAX_ATTEMPTS=1 aws lambda invoke --profile living --region us-west-2 --cli-r
   repeat: only coordinates older than 25 days are looked up. If the log says `refresh.deferred_at_risk`,
   more displays were stale than one run takes (300). Run it again by hand until the count is 0.
 
+## Photos and Claude screening (M3)
+
+- A stage's first M3 deploy runs with `screeningMode: manual`: every photo goes to the review queue
+  (`scripts/moderate --stage <stage> photos`) and no Claude call is made. The template refuses `claude`
+  until `anthropicFederationRuleId`, `anthropicOrganizationId` and `anthropicServiceAccountId` are all set.
+- The Anthropic federation rule must name the role `holiday-lights-<stage>-photo-processor` exactly; the
+  stack prints it as the `PhotoProcessorRoleArn` output. Setup steps are in PLAN §9.
+- To switch a stage to Claude, set `screeningMode: claude` in its params file and redeploy, then upload one
+  test photo. That is a paid call, so only with the owner's yes. A failed token exchange shows in the
+  processor's log (`/aws/lambda/holiday-lights-<stage>-photo-processor`) as `screening.call_failed`, the
+  photo goes to review, and `ScreeningErrors` counts it.
+- A photo the processor can't even hold for review is retried twice by Lambda, then the event is dropped.
+  The `processor-errors` alarm emails, and the processor's log names the photo. The event isn't sent
+  anywhere, because it holds the uploader's raw IP. Its pending item and upload expire within a day.
+
 ## Alarms
 
 All email the alert topic. Per stage:
@@ -63,6 +86,12 @@ All email the alert topic. Per stage:
 | `refresh-errors` | a refresh run failed, left stale coordinates, or left displays over the per-run cap within 2 days of Google's 30-day limit; the log names the place IDs |
 | `refresh-throttles` | the refresh Lambda was throttled |
 | `refresh-missed` | no successful refresh run for 26 hours (also emails when it recovers) |
+| `processor-errors` | the `photo-processor` crashed, timed out, or couldn't hold a photo for review |
+| `processor-throttles` | the `photo-processor` was throttled; Lambda keeps retrying the upload events |
+| `screening-errors` | 3 or more screening failures in an hour (Claude unreachable, federation denied, bad output); those photos wait in the review queue |
+
+The processor also emails directly: once per photo that Claude itself held back for review, and once a day
+when the daily screening cap is first passed.
 
 ## Checking
 

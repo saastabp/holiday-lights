@@ -30,6 +30,12 @@ export interface Settings {
     addressMaxChars: number;
     summaryMaxChars: number;
     geocodeMaxCandidates: number;
+    photoContentType: string;
+    photoMinBytes: number;
+    photoMaxBytes: number;
+    photoMaxEdgePx: number;
+    photosPerRequest: number;
+    approvedPhotosPerDisplay: number;
     requestBodyMaxBytes: number;
     nearbyDuplicateMeters: number;
   };

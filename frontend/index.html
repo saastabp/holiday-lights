@@ -76,6 +76,9 @@
           <label for="add-note">Note (optional)</label>
           <textarea id="add-note" rows="3" placeholder="What makes these lights special?"></textarea>
           <div class="note-form__row"><span id="add-counter" class="counter" aria-live="polite"></span></div>
+          <label for="add-photos">Photos (optional)</label>
+          <input id="add-photos" type="file" accept="image/*" multiple aria-describedby="add-photos-hint">
+          <p id="add-photos-hint" class="counter" aria-live="polite"></p>
           <div class="row">
             <button type="button" class="button" id="confirm-back">Back</button>
             <button type="submit" class="button button--primary" id="confirm-submit">Add to map</button>
@@ -97,7 +100,7 @@
         go find as many lights as possible. We have continued that tradition with the grandkids, and if this is
         not already a holiday tradition with your family, we hope you can start it this season.</p>
       <p>Add an address you want to see on the map and a Christmas tree appears right away. You can leave a
-        short description, too.</p>
+        short description and photos, too; photos appear after a quick check.</p>
       <p>This map is free to use! If you've enjoyed it even a little, please consider donating to the Kauaʻi
         Independent Food Bank to help others.</p>
       <p><a class="button button--primary" href="https://www.kauaifoodbank.org/" target="_blank"
@@ -110,7 +113,7 @@
       <ul>
         <li>Tap a tree to see notes and get directions.</li>
         <li>Tap <strong>+ Add lights</strong> to put a display on the map.</li>
-        <li>To report a problem with a display or a note, open it and choose <strong>Report</strong>.</li>
+        <li>To report a problem with a display, a note or a photo, open it and choose <strong>Report</strong>.</li>
       </ul>
 
       <label for="season-select">Season</label>

@@ -1,20 +1,44 @@
 // Card and panel for a selected display (PLAN §5.4). The card appears instantly from the list data; the
-// panel loads the notes from the API and the address live from Google (addresses are never stored).
+// panel loads the notes and photos from the API and the address live from Google (addresses are never
+// stored). The visitor's own uploads show in the panel, marked "Checking…", until they are approved.
 
 import { api, describeError } from './api.js';
 import { byId, el } from './dom.js';
-import { notesLabel } from './format.js';
+import { notesLabel, photosLabel } from './format.js';
 import { directionsUrl } from './links.js';
 import { log } from './log.js';
+import { PhotoError } from './photos.js';
 import { charsLeft, normalizeText } from './text.js';
 import { toast } from './toast.js';
 
 const NO_SUMMARY = 'No description yet.';
 const ADDRESS_FIELDS = ['formattedAddress'];
+const PHOTO_ALT = 'Photo of these holiday lights';
+const PHOTOS_SENT = 'Thanks! Your photo will appear after a quick check.';
+const PERCENT = 100;
+/** @type {Record<import('./photos.js').UploadStatus, string>} */
+const UPLOAD_STATUS = {
+  preparing: 'Preparing…',
+  uploading: 'Uploading…',
+  checking: 'Checking…',
+  failed: 'Not sent',
+};
 
 /** @typedef {import('./api.js').DisplaySummary} DisplaySummary */
 /** @typedef {import('./api.js').DisplayDetails} Details */
 /** @typedef {import('./api.js').Note} Note */
+/** @typedef {import('./api.js').Photo} Photo */
+
+/**
+ * Everything an upload's element shows apart from its progress; when this changes, the element is rebuilt.
+ * @param {PhotoUpload} upload
+ * @returns {string}
+ */
+function uploadSignature(upload) {
+  return [upload.status, upload.preview ?? '', upload.message ?? '', String(upload.retryable)].join('|');
+}
+/** @typedef {import('./photos.js').PhotoUploads} PhotoUploads */
+/** @typedef {import('./photos.js').PhotoUpload} PhotoUpload */
 /** @typedef {import('./report.js').ReportTarget} ReportTarget */
 
 /**
@@ -25,6 +49,8 @@ const ADDRESS_FIELDS = ['formattedAddress'];
  * @property {() => void} onClose Called when the visitor closes the card or panel.
  * @property {(target: ReportTarget) => void} onReport
  * @property {(display: DisplaySummary) => void} onChanged Called after a note is added.
+ * @property {PhotoUploads} uploads The visitor's uploads on this page.
+ * @property {(path: string) => string | null} photoUrl Resolves a photo path from the API.
  */
 
 /**
@@ -48,6 +74,8 @@ export class DisplayDetailsView {
     this.current = null;
     /** Ignores responses for a display that is no longer open. */
     this.requestToken = 0;
+    /** The list of the visitor's uploads in the open panel, if any. @type {HTMLUListElement | null} */
+    this.uploadList = null;
     byId('panel-close', HTMLButtonElement).addEventListener('click', () => this.options.onClose());
     this.panel.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
@@ -92,12 +120,22 @@ export class DisplayDetailsView {
       attrs: { type: 'button' },
     });
     summary.addEventListener('click', () => this.openPanel(display));
-    this.card.replaceChildren(
-      close,
+    const meta = [notesLabel(display.noteCount), photosLabel(display.photoCount)].filter(Boolean).join(' · ');
+    /** @type {HTMLElement[]} */
+    const children = [close];
+    const thumb = display.thumbUrl ? this.options.photoUrl(display.thumbUrl) : null;
+    if (thumb) {
+      // Decorative: the summary next to it is the first photo's caption.
+      const image = el('img', { className: 'card__thumb', attrs: { src: thumb, alt: '', loading: 'lazy' } });
+      image.addEventListener('click', () => this.openPanel(display));
+      children.push(image);
+    }
+    children.push(
       summary,
-      el('p', { className: 'card__meta', text: notesLabel(display.noteCount) }),
+      el('p', { className: 'card__meta', text: meta }),
       el('div', { className: 'card__actions' }, [directions, more]),
     );
+    this.card.replaceChildren(...children);
     this.card.hidden = false;
   }
 
@@ -110,6 +148,7 @@ export class DisplayDetailsView {
     this.card.hidden = true;
     this.panel.hidden = false;
     this.panelTitle.textContent = 'Holiday lights';
+    this.uploadList = null;
     this.panelBody.replaceChildren(el('p', { className: 'muted', text: 'Loading…' }));
     byId('panel-close', HTMLButtonElement).focus();
     const token = ++this.requestToken;
@@ -117,6 +156,7 @@ export class DisplayDetailsView {
     try {
       const details = await api.getDisplay(display.placeId, season);
       if (token === this.requestToken) {
+        this.options.uploads.settle(display.placeId, details.photos.map((photo) => photo.id));
         this.renderPanel(display, details);
         void this.loadAddress(display.placeId, token);
       }
@@ -187,13 +227,191 @@ export class DisplayDetailsView {
     });
     report.addEventListener('click', () => this.options.onReport({ placeId: display.placeId, type: 'display' }));
 
+    const isCurrent = this.options.season().isCurrent;
+    this.uploadList = el('ul', { className: 'uploads', attrs: { 'aria-label': 'Your photos' } });
     /** @type {HTMLElement[]} */
-    const children = [links, el('h3', { text: 'Notes' }), notes];
-    if (this.options.season().isCurrent) {
+    const children = [links, el('h3', { text: 'Photos' }), this.gallery(display.placeId, details.photos)];
+    children.push(this.uploadList);
+    if (isCurrent) {
+      children.push(this.photoPicker(display));
+    }
+    children.push(el('h3', { text: 'Notes' }), notes);
+    if (isCurrent) {
       children.push(this.noteForm(display, notes));
     }
     children.push(report);
     this.panelBody.replaceChildren(...children);
+    this.renderUploads(display.placeId);
+  }
+
+  /**
+   * Approved photos, side by side to swipe through, each with its caption as alt text.
+   * @param {string} placeId
+   * @param {Photo[]} photos
+   * @returns {HTMLElement}
+   */
+  gallery(placeId, photos) {
+    const items = [];
+    for (const photo of photos) {
+      const src = this.options.photoUrl(photo.url);
+      if (!src) {
+        continue;
+      }
+      const report = el('button', {
+        className: 'link-button link-button--small',
+        text: 'Report',
+        attrs: { type: 'button', 'aria-label': 'Report this photo' },
+      });
+      report.addEventListener('click', () => this.options.onReport({ placeId, type: 'photo', id: photo.id }));
+      /** @type {Array<Node | string>} */
+      const caption = photo.caption ? [photo.caption, ' · ', report] : [report];
+      items.push(
+        el('li', { className: 'photo' }, [
+          el('figure', {}, [
+            el('img', { attrs: { src, alt: photo.caption ?? PHOTO_ALT, loading: 'lazy' } }),
+            el('figcaption', { className: 'photo__caption' }, caption),
+          ]),
+        ]),
+      );
+    }
+    if (items.length === 0) {
+      return el('p', { className: 'muted', text: 'No photos yet.' });
+    }
+    return el('ul', { className: 'photos', attrs: { 'aria-label': 'Photos' } }, items);
+  }
+
+  /**
+   * The "Add photos" button and its hidden file input.
+   * @param {DisplaySummary} display
+   * @returns {HTMLElement}
+   */
+  photoPicker(display) {
+    const input = el('input', {
+      className: 'visually-hidden',
+      attrs: { type: 'file', accept: 'image/*', tabindex: '-1', 'aria-hidden': 'true' },
+    });
+    input.multiple = true;
+    const button = el('button', { className: 'button', text: 'Add photos', attrs: { type: 'button' } });
+    button.addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+      const files = Array.from(input.files ?? []);
+      input.value = '';
+      if (files.length > 0) {
+        void this.addPhotos(display, files);
+      }
+    });
+    return el('div', { className: 'photo-picker' }, [button, input]);
+  }
+
+  /**
+   * Upload pictures to a display, opening its panel to show the progress.
+   * @param {DisplaySummary} display
+   * @param {File[]} files
+   */
+  async addPhotos(display, files) {
+    if (this.panel.hidden || this.current?.placeId !== display.placeId) {
+      void this.openPanel(display);
+    }
+    try {
+      const sent = await this.options.uploads.add(display.placeId, files);
+      if (sent > 0) {
+        toast(PHOTOS_SENT);
+      }
+    } catch (error) {
+      const message = error instanceof PhotoError ? error.message : describeError(error, 'Could not add photos.').message;
+      toast(message, { tone: 'error' });
+    }
+  }
+
+  /**
+   * Called by PhotoUploads whenever a display's uploads change.
+   * @param {string} placeId
+   */
+  uploadsChanged(placeId) {
+    if (!this.panel.hidden && this.current?.placeId === placeId) {
+      this.renderUploads(placeId);
+    }
+  }
+
+  /**
+   * Show the visitor's uploads. Progress arrives many times a second, so an element whose content is
+   * unchanged stays in place and only its bar moves: rebuilding it would drop a keyboard user's focus.
+   * @param {string} placeId
+   */
+  renderUploads(placeId) {
+    const list = this.uploadList;
+    if (!list) {
+      return;
+    }
+    const uploads = this.options.uploads.forDisplay(placeId);
+    /** @type {Map<string, HTMLElement>} */
+    const existing = new Map();
+    for (const child of Array.from(list.children)) {
+      if (child instanceof HTMLElement && child.dataset.key) {
+        existing.set(child.dataset.key, child);
+      }
+    }
+    uploads.forEach((upload, index) => {
+      const old = existing.get(String(upload.key));
+      /** @type {HTMLElement} */
+      let item;
+      if (old && old.dataset.signature === uploadSignature(upload)) {
+        item = old;
+        const progress = item.querySelector('progress');
+        if (progress) {
+          progress.value = Math.round(upload.progress * PERCENT);
+        }
+      } else {
+        item = this.uploadItem(upload);
+        old?.replaceWith(item);
+      }
+      const current = list.children.item(index);
+      if (current !== item) {
+        list.insertBefore(item, current);
+      }
+    });
+    while (list.children.length > uploads.length) {
+      list.lastElementChild?.remove();
+    }
+    list.hidden = uploads.length === 0;
+  }
+
+  /**
+   * One of the visitor's uploads: its preview, where it is, and a retry button when it failed.
+   * @param {PhotoUpload} upload
+   * @returns {HTMLLIElement}
+   */
+  uploadItem(upload) {
+    /** @type {HTMLElement[]} */
+    const children = [];
+    if (upload.preview) {
+      children.push(el('img', { className: 'upload__preview', attrs: { src: upload.preview, alt: '' } }));
+    }
+    const status = el('p', { className: 'upload__status', text: UPLOAD_STATUS[upload.status] });
+    const details = el('div', { className: 'upload__details' }, [status]);
+    if (upload.status === 'uploading') {
+      const progress = el('progress', { attrs: { max: String(PERCENT), 'aria-label': 'Upload progress' } });
+      progress.value = Math.round(upload.progress * PERCENT);
+      details.append(progress);
+    }
+    if (upload.status === 'failed') {
+      details.append(el('p', { className: 'error', text: upload.message ?? '' }));
+      if (upload.retryable) {
+        const retry = el('button', { className: 'link-button', text: 'Try again', attrs: { type: 'button' } });
+        retry.addEventListener('click', () => void this.retryUpload(upload.key));
+        details.append(retry);
+      }
+    }
+    children.push(details);
+    const attrs = { 'data-key': String(upload.key), 'data-signature': uploadSignature(upload) };
+    return el('li', { className: `upload upload--${upload.status}`, attrs }, children);
+  }
+
+  /** @param {number} key */
+  async retryUpload(key) {
+    if (await this.options.uploads.retry(key)) {
+      toast(PHOTOS_SENT);
+    }
   }
 
   /**
@@ -273,6 +491,7 @@ export class DisplayDetailsView {
   hide() {
     this.requestToken += 1;
     this.current = null;
+    this.uploadList = null;
     this.card.hidden = true;
     this.panel.hidden = true;
   }

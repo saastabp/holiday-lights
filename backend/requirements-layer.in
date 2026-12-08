@@ -1,0 +1,2 @@
+# The Pillow Lambda layer, used by the photo processor only (PLAN §7.2). Compile with: scripts/lock-deps
+pillow

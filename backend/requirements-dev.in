@@ -1,9 +1,12 @@
 # Local development, tests and static checks. Compile with: scripts/lock-deps
 -c requirements.txt
+-c requirements-layer.txt
 urllib3
+anthropic
 boto3
-boto3-stubs[cloudformation,dynamodb,secretsmanager,sns]
-moto[dynamodb,secretsmanager,sns]
+pillow
+boto3-stubs[cloudformation,cloudfront,dynamodb,s3,secretsmanager,sns,sts]
+moto[dynamodb,s3,secretsmanager,sns]
 pytest
 ruff
 mypy

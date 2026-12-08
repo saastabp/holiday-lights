@@ -22,6 +22,22 @@ export function directionsUrl(lat, lng, placeId, travelMode) {
 }
 
 /**
+ * Where a photo is served. The API returns site paths ("/photos/…") on the CloudFront distribution that
+ * also serves the API, so they resolve against the API's origin: the page's own origin when deployed, the
+ * dev distribution when the page runs on localhost.
+ * @param {string} path A site path from the API.
+ * @param {string} apiBase config.apiBase, e.g. "/api" or "https://d123.cloudfront.net/api".
+ * @param {string} pageUrl Current location.href.
+ * @returns {string | null} Null for anything but a site path, so no other host can be named.
+ */
+export function mediaUrl(path, apiBase, pageUrl) {
+  if (!path.startsWith('/') || path.startsWith('//')) {
+    return null;
+  }
+  return `${new URL(apiBase, pageUrl).origin}${path}`;
+}
+
+/**
  * The page URL with the selected display (?d=) and the season (?year=, only for past seasons).
  * @param {string} pageUrl Current location.href.
  * @param {string | null} placeId Null removes the selection.

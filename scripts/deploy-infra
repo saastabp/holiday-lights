@@ -2,7 +2,8 @@
 # Deploy the holiday-lights-<stage> stack with the values in infra/params/<stage>.json.
 # Safe to re-run: an unchanged template and parameters make no changes.
 #
-# Usage: scripts/deploy-infra <dev|prod> <code-key> <code-version>   (the two words scripts/package prints)
+# Usage: scripts/deploy-infra <dev|prod> <code-key> <code-version> <layer-key> <layer-version>
+#        (the four words scripts/package prints)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -11,8 +12,11 @@ source scripts/lib.sh
 
 STAGE="${1:-}"
 require_stage "$STAGE"
-CODE_KEY_ARG="${2:?Usage: $0 <stage> <code-key> <code-version> (run scripts/package first)}"
-CODE_VERSION="${3:?Usage: $0 <stage> <code-key> <code-version> (run scripts/package first)}"
+USAGE="Usage: $0 <stage> <code-key> <code-version> <layer-key> <layer-version> (run scripts/package first)"
+CODE_KEY_ARG="${2:?$USAGE}"
+CODE_VERSION="${3:?$USAGE}"
+LAYER_KEY_ARG="${4:?$USAGE}"
+LAYER_VERSION="${5:?$USAGE}"
 
 PARAMS="infra/params/${STAGE}.json"
 REGION="$(param "$STAGE" awsRegion)"
@@ -26,7 +30,8 @@ if [ -n "$(git status --porcelain)" ]; then
   APP_VERSION="${APP_VERSION}-dirty"
 fi
 
-echo "==> Deploying ${STACK} in ${REGION} (code ${CODE_KEY_ARG} @ ${CODE_VERSION}, app ${APP_VERSION}) ..."
+echo "==> Deploying ${STACK} in ${REGION} (app ${APP_VERSION}, screening $(param "$STAGE" screeningMode))"
+echo "    code ${CODE_KEY_ARG} @ ${CODE_VERSION}; layer ${LAYER_KEY_ARG} @ ${LAYER_VERSION} ..."
 aws cloudformation deploy \
   --region "$REGION" \
   --stack-name "$STACK" \
@@ -45,10 +50,17 @@ aws cloudformation deploy \
     "ArtifactsBucket=${ARTIFACTS_BUCKET}" \
     "CodeKey=${CODE_KEY_ARG}" \
     "CodeVersion=${CODE_VERSION}" \
+    "LayerKey=${LAYER_KEY_ARG}" \
+    "LayerVersion=${LAYER_VERSION}" \
     "AppVersion=${APP_VERSION}" \
     "LogLevel=$(param "$STAGE" logLevel)" \
     "ApiReservedConcurrency=$(param "$STAGE" apiReservedConcurrency)" \
     "RefreshReservedConcurrency=$(param "$STAGE" refreshReservedConcurrency)" \
+    "ProcessorReservedConcurrency=$(param "$STAGE" processorReservedConcurrency)" \
+    "ScreeningMode=$(param "$STAGE" screeningMode)" \
+    "AnthropicFederationRuleId=$(jq -r '.anthropicFederationRuleId' "$PARAMS")" \
+    "AnthropicOrganizationId=$(jq -r '.anthropicOrganizationId' "$PARAMS")" \
+    "AnthropicServiceAccountId=$(jq -r '.anthropicServiceAccountId' "$PARAMS")" \
     "StageThrottleRate=$(jq -er '.stageThrottle.rate' "$PARAMS")" \
     "StageThrottleBurst=$(jq -er '.stageThrottle.burst' "$PARAMS")" \
     "PostThrottleRate=$(jq -er '.postThrottle.rate' "$PARAMS")" \

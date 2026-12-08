@@ -17,6 +17,7 @@ from holiday_lights.alerts import Alerts
 from holiday_lights.config import ApiConfig, SharedSettings, load_shared_settings
 from holiday_lights.context import AppContext
 from holiday_lights.google_geocode import GeocodeResult
+from holiday_lights.media import S3_CLIENT_CONFIG, MediaBucket
 from holiday_lights.obs import Metrics
 from holiday_lights.rate_limit import RateAction, RateLimiter
 from holiday_lights.secret_cache import SecretCache
@@ -24,6 +25,7 @@ from holiday_lights.store import Store
 
 REGION = "us-west-2"
 TABLE = "holiday-lights-test"
+MEDIA_BUCKET = "holiday-lights-test-media"
 GOOGLE_SECRET = "holiday-lights/test/google"
 APP_SECRET = "holiday-lights/test/app"
 # Sentinel secret values: tests assert they never appear in logs.
@@ -124,6 +126,9 @@ def aws(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         secrets.create_secret(
             Name=APP_SECRET, SecretString=json.dumps({"originVerify": ORIGIN_VERIFY, "ipHashSalt": IP_SALT})
         )
+        boto3.client("s3", region_name=REGION).create_bucket(
+            Bucket=MEDIA_BUCKET, CreateBucketConfiguration={"LocationConstraint": "us-west-2"}
+        )
         yield
 
 
@@ -180,7 +185,24 @@ def store(aws: None) -> Store:
     return Store(boto3.client("dynamodb", region_name=REGION), TABLE)
 
 
-RATE_LIMITS = {RateAction.GEOCODE: 30, RateAction.DISPLAYS: 10, RateAction.NOTES: 20, RateAction.REPORTS: 10}
+@pytest.fixture
+def media(aws: None) -> MediaBucket:
+    return MediaBucket(boto3.client("s3", region_name=REGION, config=S3_CLIENT_CONFIG), MEDIA_BUCKET)
+
+
+def object_keys(prefix: str = "") -> list[str]:
+    """List the media bucket's keys under a prefix."""
+    response = boto3.client("s3", region_name=REGION).list_objects_v2(Bucket=MEDIA_BUCKET, Prefix=prefix)
+    return sorted(item["Key"] for item in response.get("Contents", []))
+
+
+RATE_LIMITS = {
+    RateAction.GEOCODE: 30,
+    RateAction.DISPLAYS: 10,
+    RateAction.NOTES: 20,
+    RateAction.REPORTS: 10,
+    RateAction.PHOTOS: 20,
+}
 
 
 @pytest.fixture
@@ -192,6 +214,7 @@ def ctx(
     geocoder: FakeGeocoder,
     shared: SharedSettings,
     metric_lines: list[str],
+    media: MediaBucket,
 ) -> AppContext:
     config = ApiConfig(
         stage="test",
@@ -202,6 +225,7 @@ def ctx(
         alert_topic_arn=topic_arn,
         metrics_namespace=METRICS_NAMESPACE,
         rate_limits=RATE_LIMITS,
+        media_bucket=MEDIA_BUCKET,
         shared=shared,
     )
     return AppContext(
@@ -213,6 +237,7 @@ def ctx(
         secrets=SecretCache(boto3.client("secretsmanager", region_name=REGION)),
         metrics=Metrics(METRICS_NAMESPACE, "test", write=metric_lines.append),
         clock=clock,
+        media=media,
     )
 
 

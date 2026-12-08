@@ -16,6 +16,22 @@ const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
  * @property {number} noteCount
  * @property {number} photoCount
  * @property {string} [summary]
+ * @property {string} [thumbUrl] Site path of the first approved photo's thumbnail.
+ */
+
+/**
+ * @typedef {object} Photo An approved photo; the URLs are site paths (see links.mediaUrl).
+ * @property {string} id
+ * @property {string} url
+ * @property {string} thumbUrl
+ * @property {string} [caption] Also its alt text.
+ */
+
+/**
+ * @typedef {object} UploadTarget A presigned POST for one photo, valid for 10 minutes.
+ * @property {string} photoId
+ * @property {string} url
+ * @property {Record<string, string>} fields Form fields to send before the file.
  */
 
 /**
@@ -31,7 +47,7 @@ const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
  * @property {number} lat
  * @property {number} lng
  * @property {Note[]} notes
- * @property {Array<{id: string, url: string, thumbUrl: string, caption?: string}>} photos
+ * @property {Photo[]} photos
  */
 
 /** @typedef {DisplaySummary & {distanceM: number}} NearbyDisplay A display already on the map near a candidate. */
@@ -59,7 +75,7 @@ const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
 /**
  * @typedef {object} ReportBody
  * @property {string} placeId
- * @property {{type: 'display' | 'note', id?: string}} target
+ * @property {{type: 'display' | 'note' | 'photo', id?: string}} target
  * @property {string} reason
  * @property {string} [details]
  */
@@ -219,6 +235,19 @@ export const api = {
   async addNote(placeId, text) {
     const path = `/displays/${encodeURIComponent(placeId)}/notes`;
     return /** @type {{note: Note}} */ (await call('POST', path, { text }));
+  },
+
+  /**
+   * Ask for upload targets: one pending photo per size, each with its own presigned POST.
+   * @param {string} placeId
+   * @param {number[]} sizes Byte sizes of the JPEGs to upload.
+   * @param {string} contentType Always "image/jpeg" (from the shared settings).
+   * @returns {Promise<{uploads: UploadTarget[]}>}
+   */
+  async requestPhotoUploads(placeId, sizes, contentType) {
+    const path = `/displays/${encodeURIComponent(placeId)}/photos`;
+    const files = sizes.map((size) => ({ contentType, size }));
+    return /** @type {{uploads: UploadTarget[]}} */ (await call('POST', path, { files }));
   },
 
   /**

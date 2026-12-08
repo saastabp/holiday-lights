@@ -173,9 +173,16 @@ def test_parse_season():
 
 
 def test_rate_limit_config_and_client_hash():
-    limits = parse_rate_limits('{"geocode": 30, "displays": 10, "notes": 20, "reports": 10}')
+    limits = parse_rate_limits('{"geocode": 30, "displays": 10, "notes": 20, "reports": 10, "photos": 20}')
     assert limits[RateAction.NOTES] == 20
-    for raw in ("[]", "{", '{"geocode": 30}', '{"geocode": 0, "displays": 1, "notes": 1, "reports": 1}'):
+    assert limits[RateAction.PHOTOS] == 20
+    for raw in (
+        "[]",
+        "{",
+        '{"geocode": 30}',
+        '{"geocode": 30, "displays": 10, "notes": 20, "reports": 10}',
+        '{"geocode": 0, "displays": 1, "notes": 1, "reports": 1, "photos": 1}',
+    ):
         with pytest.raises(ConfigError):
             parse_rate_limits(raw)
     first = client_hash("salt-a", "203.0.113.7")

@@ -12,6 +12,8 @@ use_project_caches
 uv pip compile --quiet --python-version "${PYTHON_VERSION}" \
   --output-file backend/requirements.txt backend/requirements.in
 uv pip compile --quiet --python-version "${PYTHON_VERSION}" \
+  --output-file backend/requirements-layer.txt backend/requirements-layer.in
+uv pip compile --quiet --python-version "${PYTHON_VERSION}" \
   --output-file backend/requirements-dev.txt backend/requirements-dev.in
 
-echo "Locked backend/requirements.txt and backend/requirements-dev.txt"
+echo "Locked backend/requirements.txt, backend/requirements-layer.txt and backend/requirements-dev.txt"

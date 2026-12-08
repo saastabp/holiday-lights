@@ -6,16 +6,24 @@
 {
   # The Lambda runtime version; tools and wheels are built for it.
   readonly PYTHON_VERSION="3.13"
-  # Wheels for the arm64 Lambda runtime.
-  readonly LAMBDA_PYTHON_PLATFORM="aarch64-manylinux2014"
+  # Wheels for the arm64 Lambda runtime (Amazon Linux 2023, glibc 2.34). Pillow publishes no
+  # manylinux2014 arm64 wheel for Python 3.13, so the target is 2_28 (PLAN 7.2).
+  readonly LAMBDA_PYTHON_PLATFORM="aarch64-manylinux_2_28"
   readonly ARTIFACTS_STACK="holiday-lights-artifacts"
   readonly PROJECT_TAG="holiday-lights"
+  # Lambda's limit on a function's unzipped code plus its layers.
+  readonly LAMBDA_UNZIPPED_LIMIT_BYTES=262144000
 }
 
 # S3 key of a stage's Lambda zip. One key per stage: the bucket's lifecycle rule keeps five older versions
 # per key, so dev deploys can never expire the version the prod stack needs for a rollback.
 code_key() {
   printf 'code/%s/holiday-lights.zip' "$1"
+}
+
+# S3 key of a stage's Pillow layer zip; one key per stage, for the same reason as code_key.
+layer_key() {
+  printf 'layers/%s/pillow.zip' "$1"
 }
 
 export AWS_PAGER=""

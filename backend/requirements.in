@@ -1,3 +1,7 @@
-# Runtime dependencies packaged into the Lambda zip (boto3 comes with the Lambda runtime).
-# Compile with: scripts/lock-deps
+# Runtime dependencies packaged into the Lambda zip. Compile with: scripts/lock-deps
 urllib3
+# Claude photo screening, through Workload Identity Federation (PLAN §7.2).
+anthropic
+# Pinned in the zip rather than taken from the Lambda runtime: the photo processor needs STS
+# GetWebIdentityToken, which the runtime's bundled boto3 may be too old to have.
+boto3

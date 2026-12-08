@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 import boto3
 import urllib3
@@ -15,19 +18,27 @@ from botocore.config import Config
 from holiday_lights.alerts import Alerts
 from holiday_lights.config import (
     ApiConfig,
+    ConfigError,
+    ProcessorConfig,
     RefreshConfig,
     RegionSettings,
+    ScreeningMode,
     load_api_config,
+    load_processor_config,
     load_refresh_config,
 )
 from holiday_lights.errors import ApiError, ErrorCode
 from holiday_lights.google_geocode import Geocoder, GoogleGeocoder, PlaceRefresher
+from holiday_lights.media import S3_CLIENT_CONFIG, MediaBucket
 from holiday_lights.obs import Metrics
 from holiday_lights.rate_limit import RateLimiter, client_hash, client_key
 from holiday_lights.season import season_for
 from holiday_lights.secret_cache import SecretCache
 from holiday_lights.store import Store
 from holiday_lights.web import VIEWER_ADDRESS_HEADER, Request
+
+if TYPE_CHECKING:
+    from holiday_lights.screening import Screener
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +82,8 @@ class AppContext:
         Custom metrics.
     clock : Callable[[], datetime]
         Current time (UTC).
+    media : MediaBucket
+        The media bucket, for presigned uploads.
     """
 
     config: ApiConfig
@@ -81,6 +94,7 @@ class AppContext:
     secrets: SecretCache
     metrics: Metrics
     clock: Callable[[], datetime]
+    media: MediaBucket
 
     def season_of(self, moment: datetime) -> int:
         """Return the season a moment belongs to.
@@ -177,6 +191,52 @@ class RefreshContext:
     clock: Callable[[], datetime]
 
 
+@dataclass(frozen=True)
+class ProcessorContext:
+    """Everything the photo processor needs; tests build one with a fake screener.
+
+    Parameters
+    ----------
+    config : ProcessorConfig
+        Configuration.
+    store : Store
+        Table access.
+    media : MediaBucket
+        The media bucket.
+    screener : Screener
+        Claude, or the manual screener.
+    alerts : Alerts
+        Owner notices.
+    metrics : Metrics
+        Custom metrics.
+    clock : Callable[[], datetime]
+        Current time (UTC).
+    """
+
+    config: ProcessorConfig
+    store: Store
+    media: MediaBucket
+    screener: Screener
+    alerts: Alerts
+    metrics: Metrics
+    clock: Callable[[], datetime]
+
+    def local_day(self, moment: datetime) -> str:
+        """Return the date of a moment on Kauaʻi, which the daily screening cap counts by.
+
+        Parameters
+        ----------
+        moment : datetime
+            Timezone-aware moment.
+
+        Returns
+        -------
+        str
+            ``yyyy-mm-dd``.
+        """
+        return moment.astimezone(ZoneInfo(self.config.shared.season.timezone)).date().isoformat()
+
+
 def _google_geocoder(secrets: SecretCache, secret_id: str, region: RegionSettings) -> GoogleGeocoder:
     """Return the Geocoding client, reading the server key from the secret cache on each call."""
     return GoogleGeocoder(urllib3.PoolManager(), lambda: secrets.field(secret_id, GOOGLE_KEY_FIELD), region)
@@ -208,6 +268,7 @@ def build_api_context() -> AppContext:
         secrets=secrets,
         metrics=Metrics(config.metrics_namespace, config.stage),
         clock=utc_now,
+        media=MediaBucket(session.client("s3", config=S3_CLIENT_CONFIG), config.media_bucket),
     )
 
 
@@ -231,6 +292,50 @@ def build_refresh_context() -> RefreshContext:
         config=config,
         store=Store(session.client("dynamodb", config=AWS_CLIENT_CONFIG), config.table_name),
         refresher=_google_geocoder(secrets, config.google_secret_id, config.shared.region),
+        alerts=Alerts(session.client("sns", config=AWS_CLIENT_CONFIG), config.alert_topic_arn),
+        metrics=Metrics(config.metrics_namespace, config.stage),
+        clock=utc_now,
+    )
+
+
+def build_processor_context() -> ProcessorContext:
+    """Create the configuration, the AWS clients and the screener for the ``photo-processor`` Lambda.
+
+    Returns
+    -------
+    ProcessorContext
+        The context, reused across invocations of one container.
+
+    Raises
+    ------
+    holiday_lights.config.ConfigError
+        If the environment or the settings file is invalid, or a variable that would override Workload
+        Identity Federation is set.
+    """
+    # Imported here, not at the top: they load the Claude SDK, which only this Lambda needs, so the api
+    # Lambda's cold start doesn't pay for it.
+    from holiday_lights.claude_auth import build_claude_client, check_environment, sts_token_provider
+    from holiday_lights.screening import ClaudeScreener, ManualScreener
+
+    check_environment(os.environ)
+    config = load_processor_config()
+    session = boto3.session.Session()
+    screener: Screener
+    if config.screening_mode is ScreeningMode.CLAUDE:
+        if config.anthropic is None:
+            raise ConfigError("claude screening mode needs the Anthropic federation IDs")
+        sts = session.client("sts", config=AWS_CLIENT_CONFIG)
+        screener = ClaudeScreener(
+            build_claude_client(sts_token_provider(sts), config.anthropic), config.screening_model
+        )
+    else:
+        screener = ManualScreener()
+    logger.info("processor.start mode=%s model=%s", config.screening_mode, config.screening_model)
+    return ProcessorContext(
+        config=config,
+        store=Store(session.client("dynamodb", config=AWS_CLIENT_CONFIG), config.table_name),
+        media=MediaBucket(session.client("s3", config=S3_CLIENT_CONFIG), config.media_bucket),
+        screener=screener,
         alerts=Alerts(session.client("sns", config=AWS_CLIENT_CONFIG), config.alert_topic_arn),
         metrics=Metrics(config.metrics_namespace, config.stage),
         clock=utc_now,

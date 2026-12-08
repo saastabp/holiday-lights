@@ -26,7 +26,7 @@ def test_alarms_only_read_metrics_the_code_writes():
 
 def test_every_lambda_handler_exists():
     handlers = re.findall(r"^\s+Handler: (\S+)$", TEMPLATE, re.MULTILINE)
-    assert len(handlers) == 2
+    assert len(handlers) == 3
     for path in handlers:
         module, _, function = path.rpartition(".")
         # Importing a handler module builds its AWS clients, so read the file rather than import it.

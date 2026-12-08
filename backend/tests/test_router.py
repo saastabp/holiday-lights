@@ -291,6 +291,17 @@ def test_report_is_stored_and_emailed(ctx, geocoder, alert_messages):
     messages = alert_messages()
     assert len(messages) == 1
     assert "my_home" in messages[0]
+    assert f"--season 2026 hide display {PLACE_ID}" in messages[0]
+
+
+def test_a_reported_photo_email_suggests_deleting_it(ctx, geocoder, alert_messages):
+    add(ctx, geocoder)
+    photo_id = "6f1c2f8e-3b7a-4c1e-9d2a-0b5e8c7d4a21"
+    body = {"placeId": PLACE_ID, "target": {"type": "photo", "id": photo_id}, "reason": "inappropriate"}
+    assert call(ctx, "POST /api/reports", body=body)["statusCode"] == 202
+    (message,) = alert_messages()
+    command = f"scripts/moderate --stage test --season 2026 delete photo {PLACE_ID} {photo_id}"
+    assert f"Delete it with: {command}" in message
 
 
 class TestLogging:

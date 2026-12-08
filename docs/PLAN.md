@@ -295,8 +295,9 @@ frontend/
     display-details.js card and panel (§5.4)
     report.js          report dialog
     info-panel.js      intro, donate, credit, season picker
-    photos.js          resize, re-encode, upload (M3)
-    season.js  text.js  links.js  geo.js   pure rules: season year, text cleanup, URLs, bounds
+    photos.js          resize, re-encode, upload with progress and retry (M3)
+    season.js  text.js  links.js  geo.js  image-size.js
+                       pure rules: season year, text cleanup, URLs, bounds, photo resize maths
     dom.js             element builder; textContent only
     toast.js  log.js
   jsconfig.json        tsc checkJs settings
@@ -337,8 +338,13 @@ Conventions:
   details ≤500, photos JPEG ≤5 MB and ≤2048 px, ≤3 per request, ≤12 approved per display, ≤50 notes per
   display.
 - The photo route writes one `pending` photo item per upload target, with a 1-day `expiresAt` (§8.1), and
-  refuses with `limit_reached` once a display's approved and pending photos would pass 12. The `size` it is
-  given is only an early check; S3 enforces the real limit through the POST policy (§8.2).
+  refuses with `limit_reached` once a display's approved photos and recent pending ones would pass 12. The
+  `size` it is given is only an early check; S3 enforces the real limit through the POST policy (§8.2).
+  - *Decided 2026-12-08:* a pending photo holds a place only for 15 minutes (the target's 10, plus 5 for a
+    slow upload). Otherwise abandoned or failed uploads, and retries that need a new target, would block
+    a display for a day, and one visitor within the rate limit could fill a display's free places. The
+    item still lives a day, so a late S3 event finds it, and approval's own check (fewer than 12
+    approved) stays the hard limit: at worst a photo is screened and then rejected as "display full".
 - Text is NFC-normalised, trimmed, whitespace collapsed, and control and format characters (bidi overrides
   included; the emoji zero-width joiner kept) removed. The browser applies the same rules for its counters;
   `shared/text-cases.json` tests both. It's stored as plain text and shown with `textContent`.
@@ -347,7 +353,7 @@ Throttling (starting values, set in `infra/params/<stage>.json`):
 
 - Stage default: 20 requests/s, burst 40. POST routes: 5 requests/s, burst 10.
 - Per client (hashed IP, DynamoDB counters, one-hour windows): geocode 30, displays 10, notes 20, photo
-  uploads 20, reports 10. An IPv6 client is counted by its /64, since one subscriber can use any address in
+  uploads 20 (each photo counts, not each request), reports 10. An IPv6 client is counted by its /64, since one subscriber can use any address in
   it.
 
 Client IP comes from the `CloudFront-Viewer-Address` header, which CloudFront sets and a custom origin request
@@ -378,7 +384,8 @@ All three share:
 - **Environment:** `STAGE`, `APP_VERSION`, `TABLE_NAME`, `GOOGLE_SECRET_ID`, `APP_SECRET_ID`,
   `ALERT_TOPIC_ARN`, `METRICS_NAMESPACE`, `RATE_LIMITS` (JSON), `LOG_LEVEL`, and `MEDIA_BUCKET` from M3. Region, limits and
   season rules come from the packaged `shared/settings.json`.
-- **Permissions:** `dynamodb:GetItem/Query/PutItem/UpdateItem` on the table; `s3:PutObject` on `uploads/*`
+- **Permissions:** `dynamodb:GetItem/Query/PutItem/UpdateItem` on the table, plus `ConditionCheckItem` from
+  M3 (adding pending photos checks the display in the same transaction); `s3:PutObject` on `uploads/*`
   (presigned POSTs are signed with this role); `secretsmanager:GetSecretValue` on its two secrets;
   `sns:Publish` on the alert topic.
 - **Behaviour:** check `X-Origin-Verify` first (403 without it); route; validate; rate-limit; call the
@@ -421,8 +428,10 @@ shared/season-cases.json, text-cases.json   test cases both test suites run
 
 ### 7.2 `photo-processor`
 
-- **Trigger:** S3 `ObjectCreated` on `uploads/`. Asynchronous invoke with 2 retries; on-failure destination
-  is the alerts SNS topic. The uploader never waits for it.
+- **Trigger:** S3 `ObjectCreated` on `uploads/`. Asynchronous invoke with 2 retries, then the event is
+  dropped; the processor-errors alarm reports it and the log names the photo. *Decided 2026-12-08:* no
+  on-failure destination, because an S3 event carries the uploader's raw IP (`sourceIPAddress`) and it
+  would be emailed (§11). The uploader never waits for the processor.
 - **Size:** 1024 MB, 60 s timeout, reserved concurrency 3.
 - **Role:** fixed name `holiday-lights-<stage>-photo-processor`, so its ARN is known in advance for the
   Workload Identity rule.
@@ -433,9 +442,13 @@ shared/season-cases.json, text-cases.json   test cases both test suites run
   - The mode comes from `screeningMode` in the params file. The template refuses `claude` unless all three
     Anthropic IDs are set, so a stage's first M3 deploy runs `manual` (§9).
   - Start-up fails loudly if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_PROFILE` is set: each
-    comes ahead of federation in the SDK's credential order, so it would silently replace it.
+    comes ahead of federation in the SDK's credential order, so it would silently replace it. The build
+    adds `ANTHROPIC_BASE_URL`, which would send the identity token to another host.
+  - The build also sets `STAGE` (owner notices and the CLI command they quote) and `METRICS_NAMESPACE`, as
+    the other Lambdas do. The model and the daily cap are in the template's `Fixed` mapping.
 - **Permissions:** `s3:GetObject/DeleteObject` on `uploads/*`; `s3:PutObject` on `photos/*` and `review/*`;
-  `dynamodb:GetItem/UpdateItem`; `sts:GetWebIdentityToken` on `*`, as Anthropic's AWS guide grants it
+  `s3:DeleteObject` on `photos/*` (an approval that loses to a full display or another run takes its files
+  down); `dynamodb:GetItem/UpdateItem`; `sts:GetWebIdentityToken` on `*`, as Anthropic's AWS guide grants it
   (§10.4); `sns:Publish`.
 - **Steps:**
   1. Parse the key `uploads/<season>/<placeId>/<photoId>.jpg` and read the photo item. Anything but
@@ -457,6 +470,12 @@ shared/season-cases.json, text-cases.json   test cases both test suites run
 - **Owner notices (SNS):** one per photo only when Claude itself answers `review`; one a day when the daily
   cap is first passed. Errors send no notice per photo; they count in `ScreeningErrors`, which has its own
   alarm (§11).
+  - A refusal is treated like Claude's own `review`: it sends the notice and isn't counted as an error,
+    since the owner should look at that photo.
+  - `PhotosUploaded` is counted by the processor when it takes a pending photo, so it counts uploads that
+    arrived, not upload targets issued.
+  - The review copy is the original upload. `scripts/moderate approve` re-encodes it exactly as the
+    processor would before publishing.
 - **Screening (decided: Claude).** One Messages API call per photo, sending the 1024 px version, at effort
   `low`. Structured output: `{decision, reasons[], isHolidayDisplay, usable, peopleProminent, caption}`.
   - **Model** (`SCREENING_MODEL`): `claude-haiku-5-5`, confirmed by a side-by-side run before it's relied on.
@@ -591,7 +610,9 @@ tooltip (§5.4), and `thumbUrl` is that photo's thumbnail.
   month are free.
 
 It is never exposed over HTTP. The launch version only listed reports and hid or unhid (§14); M2 added the
-rest except photos.
+rest except photos, which M3 adds (`photos`, `approve <placeId> <photoId> [--caption …]`, `reject`,
+`delete photo`). Photos can't be hidden; a reported photo is taken down with `delete photo`, and the report
+email says so.
 
 ## 8. Data Storage
 
@@ -877,7 +898,8 @@ scheduled job.
     stdout, which Lambda passes to CloudWatch Logs unchanged even with the JSON log format; CloudWatch turns
     it into the metric. That needs no API call and no IAM permission. The `refresh-missed` alarm is the
     check that this works.
-  - M2 writes all but the photo and screening ones, which come with M3.
+  - M2 writes all but the photo and screening ones, which come with M3; M3 writes those from the
+    photo-processor.
 - **Alarms** (SNS email):
   - `api` function errors ≥1 in 5 minutes (a crash or timeout; handled errors are 5xx responses);
   - API 5xx ≥3 in 5 minutes;
@@ -885,7 +907,7 @@ scheduled job.
   - any throttle of the `api` or `geocode-refresh` Lambda (likely while the account concurrency limit is 10,
     §7.1);
   - `GoogleErrors` ≥5 in 15 minutes;
-  - from M3: any processor error; `ScreeningErrors` ≥3 in an hour.
+  - from M3: any processor error or throttle; `ScreeningErrors` ≥3 in an hour.
 
   Plus an AWS Budget of $10/month with alerts at 50%, 90% and 100%.
 - **Frontend:** a `log.js` wrapper (no bare `console.log`). Errors are shown with their correlation ID. No
@@ -975,8 +997,8 @@ replaced by fakes passed in at the boundary; an injected clock; no real network 
   - notices: one per Claude `review`, one a day past the cap, none per photo for errors;
   - Claude credentials come from the STS token provider, and start-up fails loudly if
     `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_PROFILE` is set.
-- Photo route: one `pending` item per target with a 1-day `expiresAt`; refused once approved and pending
-  photos would pass 12.
+- Photo route: one `pending` item per target with a 1-day `expiresAt`; refused once approved and recent
+  pending photos would pass 12; a pending photo stops holding its place after 15 minutes.
 - Refresh job:
   - stale displays refreshed and fresh ones untouched;
   - past seasons and hidden displays included, oldest first;
@@ -1083,6 +1105,10 @@ yes, even under an approval override, and each reports its tokens and cost.
   - the remaining unit tests; Lighthouse and accessibility checks.
 - **M3 — Photos:** *Status 2026-12-08: plan reviewed. Workload identity is set up for dev (§3.3); prod's
   service account and rule follow when M3 heads to prod.*
+  - *Built on branch `m3-photos` and passing `scripts/check`; not yet deployed. Both params files run
+    `screeningMode: manual`. Still to do: deploy dev, switch dev to `claude` and send one test photo (a paid
+    call, with the owner's yes), the side-by-side model run (§7.2), uploads from a phone (HEIC), then prod
+    with its own service account and rule.*
   - presign route and the media bucket rules;
   - the Pillow layer and the processor, with the build target moved to `aarch64-manylinux_2_28` (§7.2);
   - Claude screening via Workload Identity (setup steps in §9), after the side-by-side model run (§7.2);

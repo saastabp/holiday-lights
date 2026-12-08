@@ -278,10 +278,23 @@ a {
 .card__actions {
   display: flex;
   gap: 0.5rem;
+  /* Below the floated thumbnail, whatever the summary's length. */
+  clear: both;
 }
 
 .card__actions .button {
   flex: 1;
+}
+
+/* The first approved photo, beside the summary (its caption). */
+.card__thumb {
+  float: left;
+  width: 72px;
+  height: 72px;
+  margin: 0 0.75rem 0.25rem 0;
+  border-radius: 10px;
+  object-fit: cover;
+  cursor: pointer;
 }
 
 /* ---------------------------------------------------------------- details panel */
@@ -347,6 +360,107 @@ a {
 
 .note-form {
   margin: 1rem 0;
+}
+
+/* Approved photos side by side; swipe (or scroll) through them. */
+.photos {
+  display: flex;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0 0 0.5rem;
+  overflow-x: auto;
+  list-style: none;
+  scroll-snap-type: x mandatory;
+}
+
+.photo {
+  flex: 0 0 85%;
+  scroll-snap-align: start;
+}
+
+.photo figure {
+  margin: 0;
+}
+
+.photo img {
+  display: block;
+  width: 100%;
+  height: 220px;
+  border-radius: 10px;
+  background: var(--line);
+  object-fit: cover;
+}
+
+.photo__caption {
+  margin-top: 0.3rem;
+  color: var(--navy);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+/* The visitor's own uploads, until they are approved. */
+.uploads {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.upload {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.upload__preview {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.upload--checking .upload__preview,
+.upload--uploading .upload__preview {
+  opacity: 0.6;
+}
+
+.upload__details {
+  flex: 1;
+}
+
+.upload__status {
+  margin: 0;
+  color: var(--navy);
+  font-weight: 700;
+}
+
+.upload__details progress {
+  width: 100%;
+}
+
+.upload__details .error {
+  margin: 0.2rem 0 0;
+}
+
+.photo-picker {
+  margin-top: 0.75rem;
+}
+
+input[type='file'] {
+  max-width: 100%;
+  color: var(--navy);
+  font: 0.95rem var(--font-body);
+}
+
+/* Present for assistive technology and scripts, but not drawn. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .note-form__row {

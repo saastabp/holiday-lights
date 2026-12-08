@@ -7,10 +7,11 @@ import { config } from './config.js';
 import { DisplayDetailsView } from './display-details.js';
 import { byId } from './dom.js';
 import { InfoPanel } from './info-panel.js';
-import { pageUrlFor } from './links.js';
+import { mediaUrl, pageUrlFor } from './links.js';
 import { log } from './log.js';
 import { importLibraries, loadMaps } from './maps-loader.js';
 import { MapView } from './map-view.js';
+import { PhotoUploads } from './photos.js';
 import { ReportDialog } from './report.js';
 import { seasonFor, seasonLabel } from './season.js';
 import { initToasts, toast } from './toast.js';
@@ -60,13 +61,26 @@ async function main() {
   // The views call back into each other, so the callbacks below refer to views declared further down;
   // none of them runs before all are built.
   const report = new ReportDialog(settings.reports.reasons, settings.limits.reportDetailsMaxChars);
+  const { limits } = settings;
+  const uploads = new PhotoUploads(
+    {
+      contentType: limits.photoContentType,
+      minBytes: limits.photoMinBytes,
+      maxBytes: limits.photoMaxBytes,
+      maxEdgePx: limits.photoMaxEdgePx,
+      perRequest: limits.photosPerRequest,
+    },
+    (placeId) => details.uploadsChanged(placeId),
+  );
   const details = new DisplayDetailsView({
     places: libs.places,
-    noteMaxChars: settings.limits.noteMaxChars,
+    noteMaxChars: limits.noteMaxChars,
     season: () => ({ season, isCurrent }),
     onClose: () => closeSelection(),
     onReport: (target) => report.open(target),
     onChanged: (display) => mapView.upsert(display, { pending: true }),
+    uploads,
+    photoUrl: (path) => mediaUrl(path, config.apiBase, window.location.href),
   });
   const mapView = new MapView(byId('map', HTMLElement), libs, settings, config.mapId, (display) => select(display));
 
@@ -106,9 +120,13 @@ async function main() {
       places: libs.places,
       settings,
       mapView,
-      onAdded: (result) => {
+      onAdded: (result, photos) => {
         mapView.upsert(result.display, { pending: true });
-        select(mapView.find(result.display.placeId) ?? result.display);
+        const display = mapView.find(result.display.placeId) ?? result.display;
+        select(display);
+        if (photos.length > 0) {
+          void details.addPhotos(display, photos);
+        }
       },
       onShowExisting: (display) => {
         // It may have been added since the last refresh, so make sure it has a marker.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Smoke tests after a deploy (PLAN §13). Read-only apart from two geocode lookups; nothing is stored.
+# Smoke tests after a deploy (PLAN §13). Read-only apart from two geocode lookups and a refused photo
+# request, which count against this machine's rate limits; nothing else is stored.
 #
 # Usage: scripts/smoke <dev|prod>
 set -euo pipefail
@@ -19,6 +20,8 @@ DOMAIN="$(jq -r '.domainName' "infra/params/${STAGE}.json")"
 # A known Kauaʻi address (Kauaʻi Museum, Līhuʻe) and a place on Oʻahu (outside the area).
 readonly KAUAI_ADDRESS="4428 Rice St, Lihue, HI 96766"
 readonly OAHU_ADDRESS="364 S King St, Honolulu, HI 96813"
+# Well formed but on no map, so asking it for photo uploads writes nothing.
+readonly UNKNOWN_PLACE_ID="ChIJsmokeTestNoSuchPlace"
 readonly TIMEOUT_SECONDS=15
 
 FAILURES=0
@@ -64,6 +67,10 @@ expect 200 "$(status POST "${SITE}/api/geocode" "$(jq -cn --arg a "$KAUAI_ADDRES
 expect 422 "$(status POST "${SITE}/api/geocode" "$(jq -cn --arg a "$OAHU_ADDRESS" '{address: $a}')")" \
   "Geocode an Oʻahu address is refused"
 expect 403 "$(status GET "${DIRECT}/api/health")" "Direct execute-api call is refused"
+expect 404 "$(status POST "${SITE}/api/displays/${UNKNOWN_PLACE_ID}/photos" \
+  '{"files":[{"contentType":"image/jpeg","size":200000}]}')" "Photo uploads for an unknown display are refused"
+# The media bucket answers 403 for a missing key (CloudFront may not list it); the site would answer 200.
+expect 403 "$(status GET "${SITE}/photos/smoke-test-missing.jpg")" "/photos/* is served from the media bucket"
 
 HEADERS="$(curl -sI --max-time "$TIMEOUT_SECONDS" "${SITE}/" | tr -d '\r' | tr '[:upper:]' '[:lower:]' || true)"
 for header in strict-transport-security content-security-policy x-content-type-options x-frame-options \
@@ -74,6 +81,12 @@ for header in strict-transport-security content-security-policy x-content-type-o
     fail "Header ${header} missing on /"
   fi
 done
+# Browsers post photo uploads to the media bucket's own endpoint, so the CSP must allow it.
+if grep -q "^content-security-policy:.*connect-src[^;]*${STACK}-media-" <<<"$HEADERS"; then
+  pass "CSP connect-src allows the media bucket"
+else
+  fail "CSP connect-src doesn't name the media bucket"
+fi
 
 if [ -n "$DOMAIN" ]; then
   LOCATION="$(curl -sI --max-time "$TIMEOUT_SECONDS" "https://www.${DOMAIN}/?year=2026" | tr -d '\r' |

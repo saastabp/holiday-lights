@@ -37,13 +37,15 @@ class RateAction(StrEnum):
     DISPLAYS = "displays"
     NOTES = "notes"
     REPORTS = "reports"
+    # Counted per photo, not per request: one request can ask for several upload targets.
+    PHOTOS = "photos"
 
 
 class ClientStore(Protocol):
     """Atomic counters and the block list; ``store.Store`` implements it."""
 
-    def increment_counter(self, pk: str, sk: str, expires_at: int) -> int:
-        """Add one to a counter and return the new count."""
+    def increment_counter(self, pk: str, sk: str, expires_at: int, amount: int = 1) -> int:
+        """Add to a counter and return the new count."""
         ...
 
     def is_blocked(self, client_hash: str) -> bool:
@@ -117,8 +119,8 @@ class RateLimiter:
         self._limits = limits
         self._clock = clock
 
-    def check(self, client: str, action: RateAction) -> None:
-        """Refuse a blocked client; otherwise count one request and refuse it if the client is over its limit.
+    def check(self, client: str, action: RateAction, amount: int = 1) -> None:
+        """Refuse a blocked client; otherwise count the request and refuse it if the client is over its limit.
 
         Parameters
         ----------
@@ -126,6 +128,8 @@ class RateLimiter:
             Client hash.
         action : RateAction
             The action being attempted.
+        amount : int, optional
+            How much the request counts for (the number of photos for ``PHOTOS``); 1 by default.
 
         Raises
         ------
@@ -139,7 +143,7 @@ class RateLimiter:
         now = int(self._clock().timestamp())
         window_start = now - now % WINDOW_SECONDS
         count = self._store.increment_counter(
-            f"{RATE_PREFIX}{client}", f"{action}#{window_start}", window_start + COUNTER_TTL_SECONDS
+            f"{RATE_PREFIX}{client}", f"{action}#{window_start}", window_start + COUNTER_TTL_SECONDS, amount
         )
         limit = self._limits[action]
         if count > limit:

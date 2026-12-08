@@ -16,13 +16,14 @@ require_stage "$STAGE"
 echo "==> [1/4] Packaging ..."
 # Capture first: a failure inside a here-string would slip past set -e.
 PACKAGED="$(scripts/package "$STAGE")"
-read -r PACKAGED_KEY PACKAGED_VERSION <<<"$PACKAGED"
-if [ -z "${PACKAGED_KEY:-}" ] || [ -z "${PACKAGED_VERSION:-}" ]; then
-  die "scripts/package printed no key and version (got '${PACKAGED}')"
+read -r CODE_KEY CODE_VERSION LAYER_KEY LAYER_VERSION <<<"$PACKAGED"
+if [ -z "${CODE_KEY:-}" ] || [ -z "${CODE_VERSION:-}" ] || [ -z "${LAYER_KEY:-}" ] \
+  || [ -z "${LAYER_VERSION:-}" ]; then
+  die "scripts/package didn't print the code and layer keys and versions (got '${PACKAGED}')"
 fi
 
 echo "==> [2/4] Deploying infrastructure ..."
-scripts/deploy-infra "$STAGE" "$PACKAGED_KEY" "$PACKAGED_VERSION"
+scripts/deploy-infra "$STAGE" "$CODE_KEY" "$CODE_VERSION" "$LAYER_KEY" "$LAYER_VERSION"
 
 echo "==> [3/4] Publishing the site ..."
 scripts/deploy-web "$STAGE"

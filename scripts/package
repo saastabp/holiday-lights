@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Build the Lambda code zip (Python 3.13, arm64) and upload it to the artifacts bucket, creating the
-# holiday-lights-artifacts stack on first use.
+# Build the Lambda code zip and the Pillow layer (Python 3.13, arm64) and upload them to the artifacts
+# bucket, creating the holiday-lights-artifacts stack on first use. The layer is uploaded only when its
+# requirements (or the build target) change, so an unchanged layer keeps its version and isn't republished.
 #
 # Usage: scripts/package <dev|prod>
-# Prints "<code-key> <code-version>" on stdout for scripts/deploy-infra; everything else goes to stderr.
+# Prints "<code-key> <code-version> <layer-key> <layer-version>" on stdout for scripts/deploy-infra;
+# everything else goes to stderr.
 set -euo pipefail
 exec 3>&1 1>&2
 
@@ -15,6 +17,10 @@ STAGE="${1:-}"
 require_stage "$STAGE"
 REGION="$(param "$STAGE" awsRegion)"
 CODE_KEY="$(code_key "$STAGE")"
+LAYER_KEY="$(layer_key "$STAGE")"
+LAYER_REQUIREMENTS="backend/requirements-layer.txt"
+# S3 user metadata on the layer object: what it was built from.
+LAYER_HASH_METADATA="requirements-sha256"
 use_project_caches
 
 echo "==> Ensuring the ${ARTIFACTS_STACK} stack in ${REGION} ..."
@@ -26,35 +32,85 @@ aws cloudformation deploy \
   --no-fail-on-empty-changeset >/dev/null
 BUCKET="$(stack_output "$REGION" "$ARTIFACTS_STACK" BucketName)"
 
+# Install wheels for the Lambda runtime into a folder.
+install_for_lambda() {
+  local target="$1" requirements="$2"
+  uv pip install --quiet \
+    --target "$target" \
+    --python-version "$PYTHON_VERSION" \
+    --python-platform "$LAMBDA_PYTHON_PLATFORM" \
+    --only-binary :all: \
+    -r "$requirements"
+}
+
+# Upload a file and print the new object version; extra arguments go to put-object.
+upload_versioned() {
+  local key="$1" file="$2" version
+  shift 2
+  version=$(aws s3api put-object \
+    --region "$REGION" \
+    --bucket "$BUCKET" \
+    --key "$key" \
+    --body "$file" \
+    "$@" \
+    --query VersionId \
+    --output text)
+  if [ -z "$version" ] || [ "$version" = "None" ]; then
+    die "The upload of ${key} returned no VersionId; is versioning on for ${BUCKET}?"
+  fi
+  printf '%s' "$version"
+}
+
 BUILD="dist/lambda"
 ZIP="dist/lambda.zip"
-rm -rf "$BUILD" "$ZIP"
-mkdir -p "$BUILD"
+LAYER_BUILD="dist/layer"
+LAYER_ZIP="dist/layer.zip"
+rm -rf "$BUILD" "$ZIP" "$LAYER_BUILD" "$LAYER_ZIP"
+mkdir -p "$BUILD" "$LAYER_BUILD/python"
 
 echo "==> Installing runtime dependencies for ${LAMBDA_PYTHON_PLATFORM} / Python ${PYTHON_VERSION} ..."
-uv pip install --quiet \
-  --target "$BUILD" \
-  --python-version "$PYTHON_VERSION" \
-  --python-platform "$LAMBDA_PYTHON_PLATFORM" \
-  --only-binary :all: \
-  -r backend/requirements.txt
+install_for_lambda "$BUILD" backend/requirements.txt
 
 echo "==> Copying code and shared settings ..."
 cp -r backend/holiday_lights "$BUILD/"
 cp shared/settings.json "$BUILD/holiday_lights/settings.json"
-find "$BUILD" -type d -name __pycache__ -prune -exec rm -rf {} +
+
+echo "==> Building the Pillow layer ..."
+# Python layers are unpacked under /opt; the runtime puts /opt/python on the path.
+install_for_lambda "$LAYER_BUILD/python" "$LAYER_REQUIREMENTS"
+
+find "$BUILD" "$LAYER_BUILD" -type d -name __pycache__ -prune -exec rm -rf {} +
+UNZIPPED_BYTES=$(du -sb "$BUILD" "$LAYER_BUILD" | awk '{ total += $1 } END { print total }')
+echo "    code + layer unzipped: $((UNZIPPED_BYTES / 1048576)) MB of Lambda's $((LAMBDA_UNZIPPED_LIMIT_BYTES / 1048576)) MB"
+if [ "$UNZIPPED_BYTES" -ge "$LAMBDA_UNZIPPED_LIMIT_BYTES" ]; then
+  die "The code and the layer are too large for Lambda once unzipped"
+fi
 (cd "$BUILD" && zip -q -r -X ../lambda.zip .)
+(cd "$LAYER_BUILD" && zip -q -r -X ../layer.zip python)
 
 echo "==> Uploading s3://${BUCKET}/${CODE_KEY} ..."
-VERSION=$(aws s3api put-object \
+VERSION="$(upload_versioned "$CODE_KEY" "$ZIP")"
+
+# A zip's bytes change with file times on every build, so the layer is compared by what it was built from.
+LAYER_HASH=$({
+  cat "$LAYER_REQUIREMENTS"
+  echo "${LAMBDA_PYTHON_PLATFORM} ${PYTHON_VERSION}"
+} | sha256sum | cut -d' ' -f1)
+# No object yet (or no access to it) reads as "changed", so the layer is uploaded.
+CURRENT_LAYER=$(aws s3api head-object \
   --region "$REGION" \
   --bucket "$BUCKET" \
-  --key "$CODE_KEY" \
-  --body "$ZIP" \
-  --query VersionId \
-  --output text)
-if [ -z "$VERSION" ] || [ "$VERSION" = "None" ]; then
-  die "The upload returned no VersionId; is versioning on for ${BUCKET}?"
+  --key "$LAYER_KEY" \
+  --query "[Metadata.\"${LAYER_HASH_METADATA}\", VersionId]" \
+  --output text 2>/dev/null || true)
+read -r CURRENT_LAYER_HASH CURRENT_LAYER_VERSION <<<"${CURRENT_LAYER:-}" || true
+if [ "${CURRENT_LAYER_HASH:-}" = "$LAYER_HASH" ] && [ -n "${CURRENT_LAYER_VERSION:-}" ] \
+  && [ "$CURRENT_LAYER_VERSION" != "None" ]; then
+  echo "==> Pillow layer unchanged; keeping s3://${BUCKET}/${LAYER_KEY} @ ${CURRENT_LAYER_VERSION}"
+  LAYER_VERSION="$CURRENT_LAYER_VERSION"
+else
+  echo "==> Uploading s3://${BUCKET}/${LAYER_KEY} ..."
+  LAYER_VERSION="$(upload_versioned "$LAYER_KEY" "$LAYER_ZIP" --metadata "${LAYER_HASH_METADATA}=${LAYER_HASH}")"
 fi
 
-echo "$CODE_KEY $VERSION" >&3
+echo "$CODE_KEY $VERSION $LAYER_KEY $LAYER_VERSION" >&3

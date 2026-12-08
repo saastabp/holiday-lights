@@ -1,9 +1,10 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
   holiday-lights-<stage>: Kauaʻi Holiday Lights. One CloudFront distribution serves the static site (S3,
-  OAC) and the API (/api/* -> HTTP API -> the api Lambda, guarded by an X-Origin-Verify header), with a
-  DynamoDB table, a daily geocode-refresh Lambda, SNS alerts, alarms and, in prod, the apex and www domains
-  and a cost budget. See docs/PLAN.md sections 4, 6, 7, 9, 10 and 11.
+  OAC), approved photos (/photos/* from the media bucket, OAC) and the API (/api/* -> HTTP API -> the api
+  Lambda, guarded by an X-Origin-Verify header), with a DynamoDB table, a photo-processor Lambda that
+  screens uploads, a daily geocode-refresh Lambda, SNS alerts, alarms and, in prod, the apex and www
+  domains and a cost budget. See docs/PLAN.md sections 4, 6, 7, 8, 9, 10 and 11.
 
 Parameters:
   Stage:
@@ -37,6 +38,12 @@ Parameters:
   CodeVersion:
     Type: String
     Description: S3 object version of CodeKey; a new version makes CloudFormation update the functions.
+  LayerKey:
+    Type: String
+    Description: S3 key of the Pillow layer zip in ArtifactsBucket (built by scripts/package).
+  LayerVersion:
+    Type: String
+    Description: S3 object version of LayerKey; a new version publishes a new layer version.
   AppVersion:
     Type: String
     Description: Git revision of the deployed code, reported by GET /api/health.
@@ -57,6 +64,29 @@ Parameters:
     Description: >-
       Caps concurrent geocode-refresh Lambdas (1 once the account allows; PLAN 7.3). 0 reserves nothing,
       as for ApiReservedConcurrency.
+  ProcessorReservedConcurrency:
+    Type: Number
+    MinValue: 0
+    Description: >-
+      Caps concurrent photo-processor Lambdas, and so parallel Claude calls (3 once the account allows;
+      PLAN 7.2). 0 reserves nothing, as for ApiReservedConcurrency.
+  ScreeningMode:
+    Type: String
+    AllowedValues: [claude, manual]
+    Description: >-
+      claude screens each photo with Claude through Workload Identity Federation; manual sends every photo
+      to the owner's review queue without a call (PLAN 7.2). claude needs all three Anthropic IDs.
+  # The Anthropic IDs are not secrets: they name the federation rule, organization and service account
+  # that this stage's photo-processor role may use (PLAN 9). Empty while a stage runs manual.
+  AnthropicFederationRuleId:
+    Type: String
+    AllowedPattern: '^(fdrl_[A-Za-z0-9]+)?$'
+  AnthropicOrganizationId:
+    Type: String
+    AllowedPattern: '^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$'
+  AnthropicServiceAccountId:
+    Type: String
+    AllowedPattern: '^(svac_[A-Za-z0-9]+)?$'
   StageThrottleRate:
     Type: Number
   StageThrottleBurst:
@@ -67,7 +97,9 @@ Parameters:
     Type: Number
   RateLimits:
     Type: String
-    Description: JSON object of hourly per-client limits, e.g. {"geocode":30,"displays":10,"notes":20,"reports":10}.
+    Description: >-
+      JSON object of hourly per-client limits, e.g.
+      {"geocode":30,"displays":10,"notes":20,"reports":10,"photos":20}; photos counts each photo.
   CorsOrigins:
     Type: CommaDelimitedList
     Default: ''
@@ -83,7 +115,21 @@ Conditions:
   HasBudget: !Not [!Equals [!Ref BudgetMonthlyUsd, '0']]
   HasReservedConcurrency: !Not [!Equals [!Ref ApiReservedConcurrency, '0']]
   HasRefreshReservedConcurrency: !Not [!Equals [!Ref RefreshReservedConcurrency, '0']]
+  HasProcessorReservedConcurrency: !Not [!Equals [!Ref ProcessorReservedConcurrency, '0']]
   IsProd: !Equals [!Ref Stage, prod]
+
+Rules:
+  # A stage's first M3 deploy runs manual; claude is refused until the Workload Identity setup is done.
+  ClaudeScreeningNeedsFederationIds:
+    RuleCondition: !Equals [!Ref ScreeningMode, claude]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref AnthropicFederationRuleId, '']]
+          - !Not [!Equals [!Ref AnthropicOrganizationId, '']]
+          - !Not [!Equals [!Ref AnthropicServiceAccountId, '']]
+        AssertDescription: >-
+          ScreeningMode claude needs AnthropicFederationRuleId, AnthropicOrganizationId and
+          AnthropicServiceAccountId (docs/PLAN.md section 9); use manual until they are set.
 
 Mappings:
   Fixed:
@@ -107,6 +153,15 @@ Mappings:
       MaxCoordAgeDays: '25'
       # Keeps a backlog from using up the Geocoding daily cap (500) that visitors share.
       MaxLookupsPerRun: '300'
+    Screening:
+      # PLAN 7.2: Haiku 5.5, to be confirmed by the side-by-side run against Opus 5.5 before it's relied on.
+      Model: claude-haiku-5-5
+      # Claude calls a day (Hawaiʻi time); past it, photos go to review without a call.
+      DailyCap: '500'
+    Media:
+      # uploads/ holds files for the processor only; review/ holds what the owner hasn't decided on.
+      UploadExpiryDays: 1
+      ReviewExpiryDays: 30
 
 Resources:
   # ---------------------------------------------------------------- static site
@@ -161,7 +216,9 @@ Resources:
         SigningProtocol: sigv4
 
   # CSP follows Google's Maps JavaScript API allowlist guidance (it needs 'unsafe-eval', blob: and
-  # inline styles); there are no inline scripts, so script-src has no 'unsafe-inline'.
+  # inline styles); there are no inline scripts, so script-src has no 'unsafe-inline'. connect-src adds the
+  # media bucket's own endpoint, where the browser posts photo uploads (PLAN 10); its name is built here
+  # rather than read from MediaBucket, which depends on the distribution for its CORS origin.
   SecurityHeadersPolicy:
     Type: AWS::CloudFront::ResponseHeadersPolicy
     Properties:
@@ -170,12 +227,12 @@ Resources:
         SecurityHeadersConfig:
           ContentSecurityPolicy:
             Override: true
-            ContentSecurityPolicy: >-
+            ContentSecurityPolicy: !Sub >-
               default-src 'self';
               script-src 'self' 'unsafe-eval' blob: https://*.googleapis.com https://*.gstatic.com *.google.com https://*.ggpht.com *.googleusercontent.com;
               style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
               img-src 'self' data: blob: https://*.googleapis.com https://*.gstatic.com *.google.com *.googleusercontent.com https://*.ggpht.com;
-              connect-src 'self' data: blob: https://*.googleapis.com *.google.com https://*.gstatic.com;
+              connect-src 'self' data: blob: https://*.googleapis.com *.google.com https://*.gstatic.com https://${AWS::StackName}-media-${AWS::AccountId}.s3.${AWS::Region}.amazonaws.com;
               font-src 'self' https://fonts.gstatic.com;
               frame-src *.google.com;
               worker-src blob:;
@@ -304,6 +361,12 @@ Resources:
             OriginAccessControlId: !GetAtt OriginAccessControl.Id
             S3OriginConfig:
               OriginAccessIdentity: ''
+          # The media bucket's regional domain, built from its name (see SecurityHeadersPolicy).
+          - Id: media
+            DomainName: !Sub ${AWS::StackName}-media-${AWS::AccountId}.s3.${AWS::Region}.amazonaws.com
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
           - Id: api
             DomainName: !Sub ${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
             CustomOriginConfig:
@@ -325,6 +388,15 @@ Resources:
                 FunctionARN: !GetAtt WwwRedirectFunction.FunctionARN
             - !Ref AWS::NoValue
         CacheBehaviors:
+          # Approved photos. Their keys never change, so they cache long; the CLI invalidates a deleted
+          # photo's two paths (PLAN 7.4). JPEGs don't compress further.
+          - PathPattern: /photos/*
+            TargetOriginId: media
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            Compress: false
+            CachePolicyId: !FindInMap [Fixed, CloudFront, CachingOptimized]
+            ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
           - PathPattern: /api/displays
             TargetOriginId: api
             ViewerProtocolPolicy: https-only
@@ -456,8 +528,19 @@ Resources:
                 Resource: !GetAtt ApiLogGroup.Arn
               - Sid: Table
                 Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem]
+                # ConditionCheckItem: adding pending photos checks the display in the same transaction.
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:ConditionCheckItem
                 Resource: !GetAtt Table.Arn
+              # Presigned upload POSTs are signed with this role, so it may write only to uploads/.
+              - Sid: PhotoUploads
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${MediaBucket.Arn}/uploads/*
               - Sid: Secrets
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
@@ -500,7 +583,231 @@ Resources:
           ALERT_TOPIC_ARN: !Ref AlertTopic
           METRICS_NAMESPACE: !FindInMap [Fixed, Metrics, Namespace]
           RATE_LIMITS: !Ref RateLimits
+          MEDIA_BUCKET: !Ref MediaBucket
           LOG_LEVEL: !Ref LogLevel
+
+  # ---------------------------------------------------------------- photos (PLAN 7.2, 8.2)
+
+  # Kept apart from the web bucket so deploy-web's --delete can never touch photos. Its name is also built
+  # with !Sub where a reference would make a cycle (CSP, the media origin, the processor's role and
+  # environment); keep them in step with BucketName.
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    # S3 checks it may invoke the processor when the notification is set.
+    DependsOn: ProcessorInvokePermission
+    Properties:
+      BucketName: !Sub ${AWS::StackName}-media-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-uploads
+            Status: Enabled
+            Prefix: uploads/
+            ExpirationInDays: !FindInMap [Fixed, Media, UploadExpiryDays]
+          - Id: expire-review-copies
+            Status: Enabled
+            Prefix: review/
+            ExpirationInDays: !FindInMap [Fixed, Media, ReviewExpiryDays]
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      # Browsers post uploads straight to the bucket: from the site (and localhost in dev) only.
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [POST]
+            AllowedOrigins: !If
+              - HasCors
+              - !Split
+                - ','
+                - !Join
+                  - ','
+                  - - !If [HasDomain, !Sub 'https://${DomainName}', !Sub 'https://${Distribution.DomainName}']
+                    - !Join [',', !Ref CorsOrigins]
+              - - !If [HasDomain, !Sub 'https://${DomainName}', !Sub 'https://${Distribution.DomainName}']
+            AllowedHeaders: [content-type]
+            MaxAge: 600
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: uploads/
+                  - Name: suffix
+                    Value: .jpg
+            Function: !GetAtt ProcessorFunction.Arn
+
+  MediaBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref MediaBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Only approved photos are served; uploads and review copies never are.
+          - Sid: CloudFrontReadPhotos
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${MediaBucket.Arn}/photos/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt MediaBucket.Arn
+              - !Sub ${MediaBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  PillowLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub ${AWS::StackName}-pillow
+      Description: Pillow for the photo-processor, built from backend/requirements-layer.txt
+      CompatibleRuntimes: [python3.13]
+      CompatibleArchitectures: [arm64]
+      Content:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref LayerKey
+        S3ObjectVersion: !Ref LayerVersion
+
+  ProcessorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-photo-processor
+      RetentionInDays: !FindInMap [Fixed, Logs, LambdaRetentionDays]
+
+  ProcessorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      # Fixed name and no path: the Anthropic federation rule matches exactly this role ARN (PLAN 9).
+      RoleName: !Sub holiday-lights-${Stage}-photo-processor
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: photo-processor
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ProcessorLogGroup.Arn
+              - Sid: Uploads
+                Effect: Allow
+                Action: [s3:GetObject, s3:DeleteObject]
+                Resource: !Sub arn:${AWS::Partition}:s3:::${AWS::StackName}-media-${AWS::AccountId}/uploads/*
+              - Sid: PublishAndReview
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${AWS::StackName}-media-${AWS::AccountId}/photos/*
+                  - !Sub arn:${AWS::Partition}:s3:::${AWS::StackName}-media-${AWS::AccountId}/review/*
+              # Takes down the files of an approval that lost to a full display or another run.
+              - Sid: UnpublishLostApprovals
+                Effect: Allow
+                Action: s3:DeleteObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${AWS::StackName}-media-${AWS::AccountId}/photos/*
+              - Sid: Table
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt Table.Arn
+              # Identity tokens for Claude's Workload Identity Federation; Anthropic's AWS guide grants it
+              # on * (the action has no resource type). The rule on Anthropic's side pins the role.
+              - Sid: ClaudeIdentityToken
+                Effect: Allow
+                Action: sts:GetWebIdentityToken
+                Resource: '*'
+              # Owner notices.
+              - Sid: Alerts
+                Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlertTopic
+
+  ProcessorFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-photo-processor
+      Description: Kauai Holiday Lights photo processor (check, re-encode, screen, publish)
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: holiday_lights.handlers.photo_processor.handler
+      MemorySize: 1024
+      Timeout: 60
+      ReservedConcurrentExecutions: !If
+        - HasProcessorReservedConcurrency
+        - !Ref ProcessorReservedConcurrency
+        - !Ref AWS::NoValue
+      Role: !GetAtt ProcessorRole.Arn
+      Layers: [!Ref PillowLayer]
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref CodeKey
+        S3ObjectVersion: !Ref CodeVersion
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref ProcessorLogGroup
+        ApplicationLogLevel: !Ref LogLevel
+        SystemLogLevel: WARN
+      Environment:
+        Variables:
+          STAGE: !Ref Stage
+          TABLE_NAME: !Ref Table
+          MEDIA_BUCKET: !Sub ${AWS::StackName}-media-${AWS::AccountId}
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          METRICS_NAMESPACE: !FindInMap [Fixed, Metrics, Namespace]
+          SCREENING_MODE: !Ref ScreeningMode
+          SCREENING_MODEL: !FindInMap [Fixed, Screening, Model]
+          DAILY_SCREENING_CAP: !FindInMap [Fixed, Screening, DailyCap]
+          ANTHROPIC_FEDERATION_RULE_ID: !Ref AnthropicFederationRuleId
+          ANTHROPIC_ORGANIZATION_ID: !Ref AnthropicOrganizationId
+          ANTHROPIC_SERVICE_ACCOUNT_ID: !Ref AnthropicServiceAccountId
+          LOG_LEVEL: !Ref LogLevel
+
+  # S3 invokes asynchronously: two retries, then the event is dropped. The processor-errors alarm reports
+  # it and the log names the photo. No on-failure destination: an S3 event holds the uploader's raw IP
+  # (PLAN 11). A photo that fails every time stays pending; its item and upload expire within a day.
+  ProcessorInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref ProcessorFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 2
+
+  ProcessorInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ProcessorFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:s3:::${AWS::StackName}-media-${AWS::AccountId}
 
   # ---------------------------------------------------------------- geocode-refresh Lambda (PLAN 7.3)
 
@@ -704,6 +1011,13 @@ Resources:
       RouteKey: POST /api/displays/{placeId}/notes
       Target: !Sub integrations/${HttpApiIntegration}
 
+  RouteAddPhotos:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/displays/{placeId}/photos
+      Target: !Sub integrations/${HttpApiIntegration}
+
   RouteReport:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -721,7 +1035,7 @@ Resources:
   HttpApiStage:
     Type: AWS::ApiGatewayV2::Stage
     # RouteSettings keys must name routes that already exist.
-    DependsOn: [RouteGeocode, RouteAddDisplay, RouteAddNote, RouteReport]
+    DependsOn: [RouteGeocode, RouteAddDisplay, RouteAddNote, RouteAddPhotos, RouteReport]
     Properties:
       ApiId: !Ref HttpApi
       StageName: $default
@@ -737,6 +1051,9 @@ Resources:
           ThrottlingRateLimit: !Ref PostThrottleRate
           ThrottlingBurstLimit: !Ref PostThrottleBurst
         POST /api/displays/{placeId}/notes:
+          ThrottlingRateLimit: !Ref PostThrottleRate
+          ThrottlingBurstLimit: !Ref PostThrottleBurst
+        POST /api/displays/{placeId}/photos:
           ThrottlingRateLimit: !Ref PostThrottleRate
           ThrottlingBurstLimit: !Ref PostThrottleBurst
         POST /api/reports:
@@ -867,6 +1184,67 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
 
+  ProcessorErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-processor-errors
+      AlarmDescription: >-
+        The photo-processor failed (crash, timeout, or a photo it couldn't even hold for review). Lambda
+        retries twice, then drops the event; the log says which photo (PLAN 7.2).
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProcessorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  ProcessorThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-processor-throttles
+      AlarmDescription: >-
+        The photo-processor was throttled (concurrency limit reached); Lambda keeps retrying the upload
+        events for up to 6 hours.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProcessorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  # Errors send no notice per photo (they go to review); this alarm is how the owner hears of them.
+  ScreeningErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-screening-errors
+      AlarmDescription: >-
+        Photo screening failed 3 or more times in an hour (Claude unreachable, federation denied, bad
+        output, or a processing error); those photos are waiting in the review queue (PLAN 7.2, 11).
+      Namespace: !FindInMap [Fixed, Metrics, Namespace]
+      MetricName: ScreeningErrors
+      Dimensions:
+        - Name: Stage
+          Value: !Ref Stage
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
   # Catches a job that stopped without an error (schedule disabled or deleted, metrics not arriving). The
   # window is 26 hourly periods, longer than the 24 hours between runs, so a run's timing never trips it.
   RefreshMissedAlarm:
@@ -960,3 +1338,12 @@ Outputs:
   RefreshFunctionName:
     Description: The geocode-refresh Lambda (to run it by hand, see infra/README.md).
     Value: !Ref RefreshFunction
+  MediaBucketName:
+    Description: Bucket that holds uploads, review copies and approved photos (used by scripts/moderate).
+    Value: !Ref MediaBucket
+  PhotoProcessorName:
+    Description: The photo-processor Lambda.
+    Value: !Ref ProcessorFunction
+  PhotoProcessorRoleArn:
+    Description: The role the Anthropic federation rule must name exactly (PLAN 9).
+    Value: !GetAtt ProcessorRole.Arn

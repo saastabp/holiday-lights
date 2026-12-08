@@ -6,6 +6,7 @@ import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from holiday_lights.geo import Bounds
@@ -19,6 +20,13 @@ _REPO_SETTINGS = Path(__file__).resolve().parents[2] / "shared" / "settings.json
 
 class ConfigError(Exception):
     """The settings file or the environment is missing a value or holds an invalid one."""
+
+
+class ScreeningMode(StrEnum):
+    """How the photo processor screens photos (``SCREENING_MODE``, from ``screeningMode`` in the params)."""
+
+    CLAUDE = "claude"
+    MANUAL = "manual"
 
 
 @dataclass(frozen=True)
@@ -84,6 +92,16 @@ class Limits:
         Largest accepted request body.
     nearby_duplicate_meters : int
         Displays this close to a candidate place are offered as possible duplicates.
+    photo_content_type : str
+        The one content type a photo upload may have.
+    photo_min_bytes, photo_max_bytes : int
+        Size range of an uploaded photo, enforced by the presigned POST policy.
+    photo_max_edge_px : int
+        Longest edge of an uploaded photo, in pixels.
+    photos_per_request : int
+        Most upload targets one request can ask for.
+    approved_photos_per_display : int
+        Most approved photos one display can hold.
     """
 
     note_max_chars: int
@@ -94,6 +112,12 @@ class Limits:
     geocode_max_candidates: int
     request_body_max_bytes: int
     nearby_duplicate_meters: int
+    photo_content_type: str
+    photo_min_bytes: int
+    photo_max_bytes: int
+    photo_max_edge_px: int
+    photos_per_request: int
+    approved_photos_per_display: int
 
 
 @dataclass(frozen=True)
@@ -140,6 +164,8 @@ class ApiConfig:
         CloudWatch namespace of the custom metrics.
     rate_limits : Mapping of RateAction to int
         Hourly request limit per client for each action.
+    media_bucket : str
+        S3 bucket that photo uploads go to (presigned POSTs are signed for it).
     shared : SharedSettings
         The shared settings.
     """
@@ -152,6 +178,68 @@ class ApiConfig:
     alert_topic_arn: str
     metrics_namespace: str
     rate_limits: Mapping[RateAction, int]
+    media_bucket: str
+    shared: SharedSettings
+
+
+@dataclass(frozen=True)
+class AnthropicIds:
+    """The Workload Identity Federation IDs the photo processor exchanges its AWS token with (PLAN §9).
+
+    They name the rule and accounts, and are not secrets.
+
+    Parameters
+    ----------
+    federation_rule_id : str
+        The federation rule (``fdrl_…``).
+    organization_id : str
+        The Claude organization (a UUID).
+    service_account_id : str
+        The service account (``svac_…``) the rule acts as.
+    """
+
+    federation_rule_id: str
+    organization_id: str
+    service_account_id: str
+
+
+@dataclass(frozen=True)
+class ProcessorConfig:
+    """Configuration for the ``photo-processor`` Lambda (PLAN §7.2).
+
+    Parameters
+    ----------
+    stage : str
+        Deployment stage, ``dev`` or ``prod``.
+    table_name : str
+        DynamoDB table name.
+    media_bucket : str
+        S3 bucket holding uploads, review copies and published photos.
+    alert_topic_arn : str
+        SNS topic for owner notices.
+    metrics_namespace : str
+        CloudWatch namespace of the custom metrics.
+    screening_mode : ScreeningMode
+        ``claude`` to screen with Claude, ``manual`` to send every photo to the owner.
+    screening_model : str
+        Claude model used in ``claude`` mode.
+    daily_screening_cap : int
+        Most Claude calls a day; later photos go to review without a call.
+    anthropic : AnthropicIds or None
+        Federation IDs; always set in ``claude`` mode, None in ``manual`` mode when they are not configured.
+    shared : SharedSettings
+        The shared settings.
+    """
+
+    stage: str
+    table_name: str
+    media_bucket: str
+    alert_topic_arn: str
+    metrics_namespace: str
+    screening_mode: ScreeningMode
+    screening_model: str
+    daily_screening_cap: int
+    anthropic: AnthropicIds | None
     shared: SharedSettings
 
 
@@ -288,6 +376,12 @@ def load_shared_settings(path: Path | None = None) -> SharedSettings:
             geocode_max_candidates=_int(limits, "geocodeMaxCandidates"),
             request_body_max_bytes=_int(limits, "requestBodyMaxBytes"),
             nearby_duplicate_meters=_int(limits, "nearbyDuplicateMeters"),
+            photo_content_type=_str(limits, "photoContentType"),
+            photo_min_bytes=_int(limits, "photoMinBytes"),
+            photo_max_bytes=_int(limits, "photoMaxBytes"),
+            photo_max_edge_px=_int(limits, "photoMaxEdgePx"),
+            photos_per_request=_int(limits, "photosPerRequest"),
+            approved_photos_per_display=_int(limits, "approvedPhotosPerDisplay"),
         ),
         report_reasons=tuple(reasons),
     )
@@ -376,6 +470,7 @@ def load_api_config(environ: Mapping[str, str] | None = None) -> ApiConfig:
         alert_topic_arn=_env(env, "ALERT_TOPIC_ARN"),
         metrics_namespace=_env(env, "METRICS_NAMESPACE"),
         rate_limits=parse_rate_limits(_env(env, "RATE_LIMITS")),
+        media_bucket=_env(env, "MEDIA_BUCKET"),
         shared=load_shared_settings(),
     )
 
@@ -407,5 +502,55 @@ def load_refresh_config(environ: Mapping[str, str] | None = None) -> RefreshConf
         metrics_namespace=_env(env, "METRICS_NAMESPACE"),
         max_coord_age_days=_env_positive_int(env, "MAX_COORD_AGE_DAYS"),
         max_lookups_per_run=_env_positive_int(env, "MAX_LOOKUPS_PER_RUN"),
+        shared=load_shared_settings(),
+    )
+
+
+def _anthropic_ids(env: Mapping[str, str], mode: ScreeningMode) -> AnthropicIds | None:
+    """Read the federation IDs: all three, or (in manual mode only) none."""
+    names = ("ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID")
+    values = [env.get(name, "").strip() for name in names]
+    if all(values):
+        return AnthropicIds(*values)
+    if mode is ScreeningMode.MANUAL and not any(values):
+        return None
+    missing = [name for name, value in zip(names, values, strict=True) if not value]
+    raise ConfigError(f"SCREENING_MODE={mode} needs every Anthropic ID; missing: {', '.join(missing)}")
+
+
+def load_processor_config(environ: Mapping[str, str] | None = None) -> ProcessorConfig:
+    """Build the ``photo-processor`` Lambda configuration from the environment and the shared settings.
+
+    Parameters
+    ----------
+    environ : Mapping of str to str or None, optional
+        Environment to read; defaults to ``os.environ``.
+
+    Returns
+    -------
+    ProcessorConfig
+        The configuration.
+
+    Raises
+    ------
+    ConfigError
+        If a required variable is missing or invalid, or ``claude`` mode lacks a federation ID.
+    """
+    env = os.environ if environ is None else environ
+    try:
+        mode = ScreeningMode(_env(env, "SCREENING_MODE"))
+    except ValueError as exc:
+        allowed = ", ".join(choice.value for choice in ScreeningMode)
+        raise ConfigError(f"environment variable SCREENING_MODE must be one of: {allowed}") from exc
+    return ProcessorConfig(
+        stage=_env(env, "STAGE"),
+        table_name=_env(env, "TABLE_NAME"),
+        media_bucket=_env(env, "MEDIA_BUCKET"),
+        alert_topic_arn=_env(env, "ALERT_TOPIC_ARN"),
+        metrics_namespace=_env(env, "METRICS_NAMESPACE"),
+        screening_mode=mode,
+        screening_model=_env(env, "SCREENING_MODEL"),
+        daily_screening_cap=_env_positive_int(env, "DAILY_SCREENING_CAP"),
+        anthropic=_anthropic_ids(env, mode),
         shared=load_shared_settings(),
     )

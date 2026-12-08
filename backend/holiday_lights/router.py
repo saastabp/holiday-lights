@@ -14,6 +14,7 @@ from holiday_lights.obs import Metric, logged_request, resolve_correlation_id
 from holiday_lights.routes.displays import add_display, add_note, get_display, list_displays
 from holiday_lights.routes.geocode import geocode
 from holiday_lights.routes.health import health
+from holiday_lights.routes.photos import request_photo_uploads
 from holiday_lights.routes.reports import create_report
 from holiday_lights.web import (
     CORRELATION_HEADER,
@@ -36,6 +37,7 @@ ROUTES: Mapping[str, Route] = {
     "POST /api/geocode": geocode,
     "POST /api/displays": add_display,
     "POST /api/displays/{placeId}/notes": add_note,
+    "POST /api/displays/{placeId}/photos": request_photo_uploads,
     "POST /api/reports": create_report,
 }
 UNKNOWN_ROUTE = "unknown"

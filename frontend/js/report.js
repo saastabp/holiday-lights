@@ -1,11 +1,18 @@
-// The "Report" dialog for a display or one of its notes.
+// The "Report" dialog for a display or one of its notes or photos.
 
 import { api, describeError } from './api.js';
 import { byId, el } from './dom.js';
 import { charsLeft, normalizeText } from './text.js';
 import { toast } from './toast.js';
 
-/** @typedef {{placeId: string, type: 'display' | 'note', id?: string}} ReportTarget */
+/** @typedef {{placeId: string, type: 'display' | 'note' | 'photo', id?: string}} ReportTarget */
+
+/** @type {Record<ReportTarget['type'], string>} */
+const TITLES = {
+  display: 'Report this display',
+  note: 'Report this note',
+  photo: 'Report this photo',
+};
 
 // Labels for the reasons in shared/settings.json; an unknown reason falls back to its key.
 /** @type {Record<string, string>} */
@@ -64,7 +71,7 @@ export class ReportDialog {
     this.target = target;
     this.form.reset();
     this.updateCounter();
-    byId('report-title', HTMLElement).textContent = target.type === 'note' ? 'Report this note' : 'Report this display';
+    byId('report-title', HTMLElement).textContent = TITLES[target.type];
     this.dialog.showModal();
   }
 
@@ -79,7 +86,7 @@ export class ReportDialog {
     try {
       await api.report({
         placeId: target.placeId,
-        target: target.type === 'note' ? { type: 'note', id: target.id } : { type: 'display' },
+        target: target.type === 'display' ? { type: 'display' } : { type: target.type, id: target.id },
         reason,
         ...(details ? { details } : {}),
       });

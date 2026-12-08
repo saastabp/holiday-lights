@@ -1,8 +1,9 @@
-"""JSON shapes of displays and notes, shared by the routes that return them."""
+"""JSON shapes of displays, notes and photos, shared by the routes that return them."""
 
 from __future__ import annotations
 
-from holiday_lights.store import DisplayEntry, Note, iso_utc
+from holiday_lights.media import public_path
+from holiday_lights.store import DisplayEntry, Note, Photo, iso_utc
 
 ELLIPSIS = "…"
 
@@ -36,19 +37,22 @@ def summarize(text: str, max_chars: int) -> str:
 
 
 def display_json(entry: DisplayEntry, summary_max_chars: int) -> dict[str, object]:
-    """Return the list form of a display on the map: location, counts and a short summary.
+    """Return the list form of a display on the map: location, counts, a short summary and a thumbnail.
+
+    The summary is the caption of the first approved photo, or without one the start of the first visible
+    note; ``thumbUrl`` is that photo's thumbnail (PLAN §7.2). Both are worked out here, never stored.
 
     Parameters
     ----------
     entry : DisplayEntry
-        A visible display with coordinates, and its notes.
+        A visible display with coordinates, and its notes and photos.
     summary_max_chars : int
         Longest summary.
 
     Returns
     -------
     dict of str to object
-        ``{placeId, lat, lng, noteCount, photoCount, summary?}``; counts and summary use visible notes only.
+        ``{placeId, lat, lng, noteCount, photoCount, summary?, thumbUrl?}``; counts use what is shown.
 
     Raises
     ------
@@ -59,15 +63,44 @@ def display_json(entry: DisplayEntry, summary_max_chars: int) -> dict[str, objec
     if coords is None:
         raise ValueError(f"display {entry.display.place_id} is not on the map")
     notes = entry.visible_notes()
+    photos = entry.approved_photos()
     body: dict[str, object] = {
         "placeId": entry.display.place_id,
         "lat": coords.lat,
         "lng": coords.lng,
         "noteCount": len(notes),
-        "photoCount": entry.display.photo_count,
+        "photoCount": len(photos),
     }
-    if notes:
+    first_caption = photos[0].caption if photos else None
+    if first_caption:
+        body["summary"] = summarize(first_caption, summary_max_chars)
+    elif notes:
         body["summary"] = summarize(notes[0].text, summary_max_chars)
+    if photos:
+        body["thumbUrl"] = public_path(photos[0].thumb_key)
+    return body
+
+
+def photo_json(photo: Photo) -> dict[str, object]:
+    """Return the JSON form of an approved photo.
+
+    Parameters
+    ----------
+    photo : Photo
+        The photo.
+
+    Returns
+    -------
+    dict of str to object
+        ``{id, url, thumbUrl, caption?}``; the URLs are site paths served by CloudFront.
+    """
+    body: dict[str, object] = {
+        "id": photo.photo_id,
+        "url": public_path(photo.full_key),
+        "thumbUrl": public_path(photo.thumb_key),
+    }
+    if photo.caption:
+        body["caption"] = photo.caption
     return body
 
 

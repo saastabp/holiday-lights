@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 import secrets
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         AttributeValueTypeDef,
         QueryInputTypeDef,
         TransactWriteItemTypeDef,
+        UpdateItemInputTypeDef,
     )
 
 logger = logging.getLogger(__name__)
@@ -26,9 +27,14 @@ KEY_SEPARATOR = "#"
 SEASON_PREFIX = "SEASON#"
 DISPLAY_PREFIX = "DISPLAY#"
 NOTE_MARKER = "#NOTE#"
+PHOTO_MARKER = "#PHOTO#"
 REPORTS_PREFIX = "REPORTS#"
 # Every block shares one partition, so the CLI lists them with a Query and the API checks one with a GetItem.
 BLOCKS_PK = "BLOCKS"
+# The photo processor's daily count of Claude calls; one item per day (PLAN §8.1).
+SCREENING_CAP_PK = "CAP#screening"
+# Rejected photo items are kept this long for the record, then TTL removes them (PLAN §8.4).
+REJECTED_PHOTO_KEEP_DAYS = 30
 ID_RANDOM_BYTES = 4
 ID_TIME_FORMAT = "%Y%m%dT%H%M%S%fZ"
 ISO_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -50,6 +56,7 @@ class ItemKind(StrEnum):
 
     DISPLAY = "display"
     NOTE = "note"
+    PHOTO = "photo"
     REPORT = "report"
     BLOCK = "block"
 
@@ -68,6 +75,34 @@ class AddNoteOutcome(StrEnum):
     NOT_FOUND = "not_found"
     HIDDEN = "hidden"
     LIMIT_REACHED = "limit_reached"
+
+
+class PhotoStatus(StrEnum):
+    """Where a photo is in screening (PLAN §7.2)."""
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    REVIEW = "review"
+
+
+class AddPhotosOutcome(StrEnum):
+    """Result of adding pending photos to a display."""
+
+    ADDED = "added"
+    NOT_FOUND = "not_found"
+    HIDDEN = "hidden"
+    LIMIT_REACHED = "limit_reached"
+
+
+class ApproveOutcome(StrEnum):
+    """Result of approving a photo."""
+
+    APPROVED = "approved"
+    # The photo was no longer in the expected state: another run (or the owner) already dealt with it.
+    NOT_IN_STATE = "not_in_state"
+    DISPLAY_FULL = "display_full"
+    DISPLAY_MISSING = "display_missing"
 
 
 @dataclass(frozen=True)
@@ -160,8 +195,68 @@ class Note:
 
 
 @dataclass(frozen=True)
+class Screening:
+    """How a photo was screened, kept on its item for the owner.
+
+    Parameters
+    ----------
+    mode : str
+        ``claude`` or ``manual``.
+    model : str or None
+        The Claude model asked, if one was.
+    decision : str
+        ``approve``, ``reject`` or ``review``.
+    reasons : tuple of str
+        Short reasons for the decision.
+    """
+
+    mode: str
+    model: str | None
+    decision: str
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Photo:
+    """A photo uploaded for a display.
+
+    Parameters
+    ----------
+    photo_id : str
+        A uuid4.
+    place_id : str
+        The display's place ID.
+    status : PhotoStatus
+        Where it is in screening.
+    full_key, thumb_key : str
+        S3 keys it is published under once approved.
+    created_at : datetime
+        When its upload target was issued.
+    client_hash : str
+        Hashed client IP of the uploader.
+    caption : str or None
+        Short description, shown under the photo and used as its alt text.
+    screening : Screening or None
+        How it was screened; None until it has been.
+    expires_at : int or None
+        Epoch seconds when DynamoDB TTL may delete the item (pending and rejected photos only).
+    """
+
+    photo_id: str
+    place_id: str
+    status: PhotoStatus
+    full_key: str
+    thumb_key: str
+    created_at: datetime
+    client_hash: str
+    caption: str | None = None
+    screening: Screening | None = None
+    expires_at: int | None = None
+
+
+@dataclass(frozen=True)
 class DisplayEntry:
-    """A display with its notes, oldest first.
+    """A display with its notes and photos, oldest first.
 
     Parameters
     ----------
@@ -169,10 +264,13 @@ class DisplayEntry:
         The display.
     notes : tuple of Note
         All its notes, hidden ones included; callers filter.
+    photos : tuple of Photo, optional
+        All its photo items, whatever their status; callers filter.
     """
 
     display: Display
     notes: tuple[Note, ...]
+    photos: tuple[Photo, ...] = field(default=())
 
     def visible_notes(self) -> tuple[Note, ...]:
         """Return the notes that are shown, oldest first.
@@ -183,6 +281,16 @@ class DisplayEntry:
             Visible notes.
         """
         return tuple(note for note in self.notes if note.status is Visibility.VISIBLE)
+
+    def approved_photos(self) -> tuple[Photo, ...]:
+        """Return the photos that are shown, oldest first.
+
+        Returns
+        -------
+        tuple of Photo
+            Approved photos.
+        """
+        return tuple(photo for photo in self.photos if photo.status is PhotoStatus.APPROVED)
 
 
 @dataclass(frozen=True)
@@ -331,6 +439,24 @@ def note_sk(place_id: str, note_id: str) -> str:
     return f"{display_sk(place_id)}{NOTE_MARKER}{note_id}"
 
 
+def photo_sk(place_id: str, photo_id: str) -> str:
+    """Return the sort key of a photo.
+
+    Parameters
+    ----------
+    place_id : str
+        Google place ID.
+    photo_id : str
+        Photo ID.
+
+    Returns
+    -------
+    str
+        ``DISPLAY#<placeId>#PHOTO#<photoId>``.
+    """
+    return f"{display_sk(place_id)}{PHOTO_MARKER}{photo_id}"
+
+
 def reports_pk(season: int) -> str:
     """Return the partition key of a season's reports.
 
@@ -413,6 +539,41 @@ def _note_item(season: int, note: Note) -> Item:
     }
 
 
+def _screening_value(screening: Screening) -> AttributeValueTypeDef:
+    """Map a screening record to a DynamoDB map attribute."""
+    value: dict[str, AttributeValueTypeDef] = {
+        "mode": _s(screening.mode),
+        "decision": _s(screening.decision),
+        "reasons": {"L": [_s(reason) for reason in screening.reasons]},
+    }
+    if screening.model is not None:
+        value["model"] = _s(screening.model)
+    return {"M": value}
+
+
+def _photo_item(season: int, photo: Photo) -> Item:
+    """Map a photo to a DynamoDB item."""
+    item: Item = {
+        "PK": _s(season_pk(season)),
+        "SK": _s(photo_sk(photo.place_id, photo.photo_id)),
+        "kind": _s(ItemKind.PHOTO),
+        "placeId": _s(photo.place_id),
+        "photoId": _s(photo.photo_id),
+        "status": _s(photo.status),
+        "fullKey": _s(photo.full_key),
+        "thumbKey": _s(photo.thumb_key),
+        "createdAt": _s(iso_utc(photo.created_at)),
+        "clientHash": _s(photo.client_hash),
+    }
+    if photo.caption is not None:
+        item["caption"] = _s(photo.caption)
+    if photo.screening is not None:
+        item["screening"] = _screening_value(photo.screening)
+    if photo.expires_at is not None:
+        item["expiresAt"] = _n(photo.expires_at)
+    return item
+
+
 def _report_item(report: Report) -> Item:
     """Map a report to a DynamoDB item."""
     item: Item = {
@@ -469,6 +630,39 @@ def _parse_note(item: Mapping[str, AttributeValueTypeDef]) -> Note:
         status=Visibility(_get_s(item, "status")),
         created_at=_parse_iso(_get_s(item, "createdAt")),
         client_hash=_get_s(item, "clientHash"),
+    )
+
+
+def _parse_screening(value: AttributeValueTypeDef | None) -> Screening | None:
+    """Map a DynamoDB map attribute to a screening record, if present."""
+    if value is None:
+        return None
+    fields = value.get("M")
+    if fields is None:
+        raise StoreDataError("photo screening must be a map")
+    reasons = fields.get("reasons", {}).get("L", [])
+    return Screening(
+        mode=_get_s(fields, "mode"),
+        model=_get_opt_s(fields, "model"),
+        decision=_get_s(fields, "decision"),
+        reasons=tuple(reason["S"] for reason in reasons if "S" in reason),
+    )
+
+
+def _parse_photo(item: Mapping[str, AttributeValueTypeDef]) -> Photo:
+    """Map a DynamoDB item to a photo."""
+    expires = item.get("expiresAt", {}).get("N")
+    return Photo(
+        photo_id=_get_s(item, "photoId"),
+        place_id=_get_s(item, "placeId"),
+        status=PhotoStatus(_get_s(item, "status")),
+        full_key=_get_s(item, "fullKey"),
+        thumb_key=_get_s(item, "thumbKey"),
+        created_at=_parse_iso(_get_s(item, "createdAt")),
+        client_hash=_get_s(item, "clientHash"),
+        caption=_get_opt_s(item, "caption"),
+        screening=_parse_screening(item.get("screening")),
+        expires_at=int(expires) if expires is not None else None,
     )
 
 
@@ -575,9 +769,10 @@ class Store:
 
     @staticmethod
     def _group(items: Iterator[dict[str, AttributeValueTypeDef]], place_id: str | None) -> list[DisplayEntry]:
-        """Group display and note items into entries, keeping notes in key (time) order."""
+        """Group display, note and photo items into entries; notes in key (time) order, photos by time."""
         displays: dict[str, Display] = {}
         notes: dict[str, list[Note]] = {}
+        photos: dict[str, list[Photo]] = {}
         for item in items:
             kind = _get_opt_s(item, "kind")
             item_place = _get_opt_s(item, "placeId")
@@ -589,10 +784,21 @@ class Store:
             elif kind == ItemKind.NOTE:
                 note = _parse_note(item)
                 notes.setdefault(note.place_id, []).append(note)
-        return [DisplayEntry(display, tuple(notes.get(pid, ()))) for pid, display in displays.items()]
+            elif kind == ItemKind.PHOTO:
+                photo = _parse_photo(item)
+                photos.setdefault(photo.place_id, []).append(photo)
+        # Photo IDs are random, so key order means nothing; the first approved photo is the oldest.
+        return [
+            DisplayEntry(
+                display,
+                tuple(notes.get(pid, ())),
+                tuple(sorted(photos.get(pid, ()), key=lambda photo: (photo.created_at, photo.photo_id))),
+            )
+            for pid, display in displays.items()
+        ]
 
     def season_entries(self, season: int) -> list[DisplayEntry]:
-        """Return every display of a season with its notes (one paginated Query).
+        """Return every display of a season with its notes and photos (one paginated Query).
 
         Parameters
         ----------
@@ -607,7 +813,7 @@ class Store:
         return self._group(self._query(season_pk(season)), None)
 
     def display_entry(self, season: int, place_id: str) -> DisplayEntry | None:
-        """Return one display with its notes.
+        """Return one display with its notes and photos.
 
         Parameters
         ----------
@@ -771,6 +977,406 @@ class Store:
         if display.status is Visibility.HIDDEN:
             return AddNoteOutcome.HIDDEN
         return AddNoteOutcome.LIMIT_REACHED
+
+    # ---------------------------------------------------------------- photos
+
+    def add_pending_photos(
+        self,
+        season: int,
+        place_id: str,
+        photos: Sequence[Photo],
+        max_photos: int,
+        pending_since: datetime,
+    ) -> AddPhotosOutcome:
+        """Add pending photo items to a visible display that has room for them.
+
+        The display's approved photos, and the pending ones created since ``pending_since`` (whose uploads
+        may still arrive), count against ``max_photos``. That count is read first, and the write then
+        checks only that the display is still there and visible, so two requests at the same moment could
+        pass the limit together. The approval's own condition (fewer than ``max_photos`` approved) is the
+        hard limit.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        place_id : str
+            The display's place ID.
+        photos : Sequence of Photo
+            New ``pending`` photos, each with its ``expires_at``.
+        max_photos : int
+            Most approved photos a display may hold.
+        pending_since : datetime
+            Pending photos created before this no longer hold a place: their upload targets have expired,
+            so an abandoned or failed upload doesn't block the display until its item expires.
+
+        Returns
+        -------
+        AddPhotosOutcome
+            ``ADDED``, or why nothing was added.
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        entry = self.display_entry(season, place_id)
+        if entry is None:
+            return AddPhotosOutcome.NOT_FOUND
+        if entry.display.status is not Visibility.VISIBLE:
+            return AddPhotosOutcome.HIDDEN
+        pending = sum(
+            1
+            for photo in entry.photos
+            if photo.status is PhotoStatus.PENDING and photo.created_at >= pending_since
+        )
+        if entry.display.photo_count + pending + len(photos) > max_photos:
+            logger.info(
+                "store.photos_refused season=%d place_id=%s approved=%d pending=%d asked=%d",
+                season,
+                place_id,
+                entry.display.photo_count,
+                pending,
+                len(photos),
+            )
+            return AddPhotosOutcome.LIMIT_REACHED
+        items: list[TransactWriteItemTypeDef] = [
+            {
+                "ConditionCheck": {
+                    "TableName": self._table,
+                    "Key": {"PK": _s(season_pk(season)), "SK": _s(display_sk(place_id))},
+                    "ConditionExpression": "attribute_exists(PK) AND #status = :visible",
+                    "ExpressionAttributeNames": {"#status": "status"},
+                    "ExpressionAttributeValues": {":visible": _s(Visibility.VISIBLE)},
+                }
+            }
+        ]
+        items.extend(
+            {
+                "Put": {
+                    "TableName": self._table,
+                    "Item": _photo_item(season, photo),
+                    "ConditionExpression": ITEM_NOT_EXISTS,
+                }
+            }
+            for photo in photos
+        )
+        try:
+            self._client.transact_write_items(TransactItems=items)
+        except self._client.exceptions.TransactionCanceledException as exc:
+            if _first_cancellation_code(exc) != CONDITION_FAILED:
+                raise
+            hidden = self.get_display(season, place_id) is not None
+            outcome = AddPhotosOutcome.HIDDEN if hidden else AddPhotosOutcome.NOT_FOUND
+            logger.info("store.photos_refused season=%d place_id=%s outcome=%s", season, place_id, outcome)
+            return outcome
+        logger.info(
+            "store.put op=add_pending_photos season=%d place_id=%s photo_ids=%s",
+            season,
+            place_id,
+            ",".join(photo.photo_id for photo in photos),
+        )
+        return AddPhotosOutcome.ADDED
+
+    def get_photo(self, season: int, place_id: str, photo_id: str) -> Photo | None:
+        """Return one photo item (strongly consistent).
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        place_id : str
+            The display's place ID.
+        photo_id : str
+            The photo's ID.
+
+        Returns
+        -------
+        Photo or None
+            None if there is no such item (never issued, expired or deleted).
+        """
+        response = self._client.get_item(
+            TableName=self._table,
+            Key={"PK": _s(season_pk(season)), "SK": _s(photo_sk(place_id, photo_id))},
+            ConsistentRead=True,
+        )
+        item = response.get("Item")
+        return _parse_photo(item) if item else None
+
+    @staticmethod
+    def _photo_changes(
+        to_status: PhotoStatus, caption: str | None, screening: Screening | None
+    ) -> tuple[list[str], dict[str, AttributeValueTypeDef]]:
+        """Return the SET clauses and values that move a photo to a new status."""
+        clauses = ["#status = :to"]
+        values: dict[str, AttributeValueTypeDef] = {":to": _s(to_status)}
+        if caption is not None:
+            clauses.append("caption = :caption")
+            values[":caption"] = _s(caption)
+        if screening is not None:
+            clauses.append("screening = :screening")
+            values[":screening"] = _screening_value(screening)
+        return clauses, values
+
+    def approve_photo(
+        self,
+        season: int,
+        photo: Photo,
+        *,
+        from_status: PhotoStatus,
+        caption: str | None,
+        screening: Screening | None,
+        max_photos: int,
+    ) -> ApproveOutcome:
+        """Approve a photo and count it on its display, in one transaction.
+
+        The photo must still be in ``from_status``, and the display must exist with fewer than
+        ``max_photos`` approved photos. The item loses its ``expiresAt``, so it is kept.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        photo : Photo
+            The photo, as read.
+        from_status : PhotoStatus
+            The status it must still have: ``PENDING`` (processor) or ``REVIEW`` (owner).
+        caption : str or None
+            Caption to set; None keeps any it has.
+        screening : Screening or None
+            Screening record to set; None keeps any it has.
+        max_photos : int
+            Most approved photos a display may hold.
+
+        Returns
+        -------
+        ApproveOutcome
+            ``APPROVED``, or why not (nothing is written then).
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        clauses, values = self._photo_changes(PhotoStatus.APPROVED, caption, screening)
+        values[":from"] = _s(from_status)
+        pk = _s(season_pk(season))
+        items: list[TransactWriteItemTypeDef] = [
+            {
+                "Update": {
+                    "TableName": self._table,
+                    "Key": {"PK": pk, "SK": _s(photo_sk(photo.place_id, photo.photo_id))},
+                    "UpdateExpression": "SET " + ", ".join(clauses) + " REMOVE expiresAt",
+                    "ConditionExpression": "#status = :from",
+                    "ExpressionAttributeNames": {"#status": "status"},
+                    "ExpressionAttributeValues": values,
+                }
+            },
+            {
+                "Update": {
+                    "TableName": self._table,
+                    "Key": {"PK": pk, "SK": _s(display_sk(photo.place_id))},
+                    "UpdateExpression": "ADD photoCount :one",
+                    "ConditionExpression": "attribute_exists(PK) AND photoCount < :max",
+                    "ExpressionAttributeValues": {":one": _n(1), ":max": _n(max_photos)},
+                }
+            },
+        ]
+        try:
+            self._client.transact_write_items(TransactItems=items)
+        except self._client.exceptions.TransactionCanceledException as exc:
+            codes = _cancellation_codes(exc)
+            if CONDITION_FAILED not in codes:
+                raise
+            if codes[0] == CONDITION_FAILED:
+                outcome = ApproveOutcome.NOT_IN_STATE
+            elif self.get_display(season, photo.place_id) is None:
+                outcome = ApproveOutcome.DISPLAY_MISSING
+            else:
+                outcome = ApproveOutcome.DISPLAY_FULL
+            logger.info(
+                "store.approve_refused season=%d place_id=%s photo_id=%s outcome=%s",
+                season,
+                photo.place_id,
+                photo.photo_id,
+                outcome,
+            )
+            return outcome
+        logger.info(
+            "store.status op=approve_photo season=%d place_id=%s photo_id=%s from=%s to=%s",
+            season,
+            photo.place_id,
+            photo.photo_id,
+            from_status,
+            PhotoStatus.APPROVED,
+        )
+        return ApproveOutcome.APPROVED
+
+    def close_photo(
+        self,
+        season: int,
+        photo: Photo,
+        *,
+        from_status: PhotoStatus,
+        to_status: PhotoStatus,
+        caption: str | None,
+        screening: Screening | None,
+        expires_at: int | None,
+    ) -> bool:
+        """Move a photo to ``rejected`` or ``review``, if it is still in ``from_status``.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        photo : Photo
+            The photo, as read.
+        from_status : PhotoStatus
+            The status it must still have.
+        to_status : PhotoStatus
+            ``REJECTED`` or ``REVIEW``.
+        caption : str or None
+            Suggested caption to keep for the owner; None keeps any it has.
+        screening : Screening or None
+            Screening record to set; None keeps any it has.
+        expires_at : int or None
+            Epoch seconds for TTL (rejected photos); None removes any (review photos are kept).
+
+        Returns
+        -------
+        bool
+            False if the photo was no longer in ``from_status`` (nothing written).
+
+        Raises
+        ------
+        ValueError
+            If ``to_status`` is not ``REJECTED`` or ``REVIEW``.
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        if to_status not in (PhotoStatus.REJECTED, PhotoStatus.REVIEW):
+            raise ValueError(f"close_photo cannot move a photo to {to_status}")
+        clauses, values = self._photo_changes(to_status, caption, screening)
+        values[":from"] = _s(from_status)
+        if expires_at is not None:
+            clauses.append("expiresAt = :expires")
+            values[":expires"] = _n(expires_at)
+            expression = "SET " + ", ".join(clauses)
+        else:
+            expression = "SET " + ", ".join(clauses) + " REMOVE expiresAt"
+        request: UpdateItemInputTypeDef = {
+            "TableName": self._table,
+            "Key": {"PK": _s(season_pk(season)), "SK": _s(photo_sk(photo.place_id, photo.photo_id))},
+            "UpdateExpression": expression,
+            "ConditionExpression": "#status = :from",
+            "ExpressionAttributeNames": {"#status": "status"},
+            "ExpressionAttributeValues": values,
+        }
+        try:
+            self._client.update_item(**request)
+        except self._client.exceptions.ConditionalCheckFailedException:
+            logger.info(
+                "store.photo_changed season=%d place_id=%s photo_id=%s expected=%s",
+                season,
+                photo.place_id,
+                photo.photo_id,
+                from_status,
+            )
+            return False
+        logger.info(
+            "store.status op=close_photo season=%d place_id=%s photo_id=%s from=%s to=%s",
+            season,
+            photo.place_id,
+            photo.photo_id,
+            from_status,
+            to_status,
+        )
+        return True
+
+    def photos_with_status(self, season: int, status: PhotoStatus) -> list[Photo]:
+        """Return a season's photos in one status, oldest first.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        status : PhotoStatus
+            The status, for example ``REVIEW`` for the owner's queue.
+
+        Returns
+        -------
+        list of Photo
+            The photos.
+        """
+        items = self._query(
+            season_pk(season),
+            DISPLAY_PREFIX,
+            filter_expression="#kind = :photo AND #status = :status",
+            names={"#kind": "kind", "#status": "status"},
+            values={":photo": _s(ItemKind.PHOTO), ":status": _s(status)},
+        )
+        return sorted((_parse_photo(item) for item in items), key=lambda photo: photo.created_at)
+
+    def delete_photo(self, season: int, photo: Photo) -> bool:
+        """Delete a photo item; an approved one also comes off its display's count, atomically.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        photo : Photo
+            The photo, as read; it must not have changed status since.
+
+        Returns
+        -------
+        bool
+            False if the photo is gone or changed status meanwhile (nothing written).
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        pk = _s(season_pk(season))
+        delete: TransactWriteItemTypeDef = {
+            "Delete": {
+                "TableName": self._table,
+                "Key": {"PK": pk, "SK": _s(photo_sk(photo.place_id, photo.photo_id))},
+                "ConditionExpression": "#status = :status",
+                "ExpressionAttributeNames": {"#status": "status"},
+                "ExpressionAttributeValues": {":status": _s(photo.status)},
+            }
+        }
+        items = [delete]
+        display_exists = self.get_display(season, photo.place_id) is not None
+        if photo.status is PhotoStatus.APPROVED and display_exists:
+            items.append(
+                {
+                    "Update": {
+                        "TableName": self._table,
+                        "Key": {"PK": pk, "SK": _s(display_sk(photo.place_id))},
+                        "UpdateExpression": "ADD photoCount :minus_one",
+                        "ConditionExpression": "attribute_exists(PK) AND photoCount > :zero",
+                        "ExpressionAttributeValues": {":minus_one": _n(-1), ":zero": _n(0)},
+                    }
+                }
+            )
+        try:
+            self._client.transact_write_items(TransactItems=items)
+        except self._client.exceptions.TransactionCanceledException as exc:
+            if CONDITION_FAILED in _cancellation_codes(exc):
+                return False
+            raise
+        logger.info(
+            "store.delete op=delete_photo season=%d place_id=%s photo_id=%s status=%s",
+            season,
+            photo.place_id,
+            photo.photo_id,
+            photo.status,
+        )
+        return True
+
+    # ---------------------------------------------------------------- reports
 
     def put_report(self, report: Report) -> None:
         """Store a report.
@@ -1000,7 +1606,7 @@ class Store:
         return True
 
     def delete_display(self, season: int, place_id: str) -> int:
-        """Delete a display and everything stored under it (its notes).
+        """Delete a display and everything stored under it (its notes and photo items, not their files).
 
         Parameters
         ----------
@@ -1151,8 +1757,8 @@ class Store:
         """
         return [_parse_block(item) for item in self._query(BLOCKS_PK)]
 
-    def increment_counter(self, pk: str, sk: str, expires_at: int) -> int:
-        """Add one to a counter item and return the new count.
+    def increment_counter(self, pk: str, sk: str, expires_at: int, amount: int = 1) -> int:
+        """Add to a counter item and return the new count.
 
         Parameters
         ----------
@@ -1160,6 +1766,8 @@ class Store:
             The counter's key.
         expires_at : int
             Epoch seconds when DynamoDB TTL may delete the counter.
+        amount : int, optional
+            How much to add; 1 by default.
 
         Returns
         -------
@@ -1169,9 +1777,9 @@ class Store:
         response = self._client.update_item(
             TableName=self._table,
             Key={"PK": _s(pk), "SK": _s(sk)},
-            UpdateExpression="ADD #count :one SET expiresAt = if_not_exists(expiresAt, :expires)",
+            UpdateExpression="ADD #count :amount SET expiresAt = if_not_exists(expiresAt, :expires)",
             ExpressionAttributeNames={"#count": "count"},
-            ExpressionAttributeValues={":one": _n(1), ":expires": _n(expires_at)},
+            ExpressionAttributeValues={":amount": _n(amount), ":expires": _n(expires_at)},
             ReturnValues="UPDATED_NEW",
         )
         return int(_get_n(response.get("Attributes", {}), "count"))

@@ -11,7 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from holiday_lights.context import AppContext
 from holiday_lights.rate_limit import RateAction
 from holiday_lights.store import Report, iso_utc, new_item_id
-from holiday_lights.validation import parse_report_request, read_json_body
+from holiday_lights.validation import ReportTargetType, parse_report_request, read_json_body
 from holiday_lights.web import Request, Response
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,9 @@ def _place_link(place_id: str) -> str:
 
 def _alert_text(stage: str, report: Report) -> str:
     """Return the plain-text email body for a report."""
+    # Displays and notes can be hidden; a photo is taken down by deleting it (PLAN 7.4).
+    action = "Delete" if report.target_type == ReportTargetType.PHOTO else "Hide"
+    command = action.lower()
     lines = [
         f"Stage: {stage}",
         f"Season: {report.season}",
@@ -38,8 +41,8 @@ def _alert_text(stage: str, report: Report) -> str:
         f"Place: {_place_link(report.place_id)}",
         f"Details: {report.details or '(none)'}",
         "",
-        "Hide it with: scripts/moderate --stage "
-        f"{stage} --season {report.season} hide {report.target_type} {report.place_id} "
+        f"{action} it with: scripts/moderate --stage "
+        f"{stage} --season {report.season} {command} {report.target_type} {report.place_id} "
         f"{report.target_id or ''}".rstrip(),
     ]
     return "\n".join(lines)

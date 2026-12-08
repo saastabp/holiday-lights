@@ -171,8 +171,13 @@ class Metric(StrEnum):
 
     DISPLAYS_CREATED = "DisplaysCreated"
     NOTES_CREATED = "NotesCreated"
+    PHOTOS_UPLOADED = "PhotosUploaded"
+    PHOTOS_APPROVED = "PhotosApproved"
+    PHOTOS_REJECTED = "PhotosRejected"
+    PHOTOS_REVIEW = "PhotosReview"
     RATE_LIMITED = "RateLimited"
     GOOGLE_ERRORS = "GoogleErrors"
+    SCREENING_ERRORS = "ScreeningErrors"
     COORDS_REFRESHED = "CoordsRefreshed"
     REFRESH_SUCCEEDED = "RefreshSucceeded"
 

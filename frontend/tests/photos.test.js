@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { photosLabel } from '../js/format.js';
+import { fitWithin } from '../js/image-size.js';
+import { mediaUrl } from '../js/links.js';
+
+const MAX_EDGE = 2048;
+
+test('a large photo shrinks to the long edge, keeping its shape', () => {
+  assert.deepEqual(fitWithin(4032, 3024, MAX_EDGE), { width: 2048, height: 1536 });
+  assert.deepEqual(fitWithin(3024, 4032, MAX_EDGE), { width: 1536, height: 2048 });
+  assert.deepEqual(fitWithin(5000, 5000, MAX_EDGE), { width: 2048, height: 2048 });
+});
+
+test('a small photo is never enlarged', () => {
+  assert.deepEqual(fitWithin(800, 600, MAX_EDGE), { width: 800, height: 600 });
+  assert.deepEqual(fitWithin(2048, 10, MAX_EDGE), { width: 2048, height: 10 });
+});
+
+test('the result stays inside the limit and at least one pixel', () => {
+  for (const [width, height] of [
+    [4033, 3025],
+    [9999, 7],
+    [2049, 2049],
+    [12345, 6789],
+  ]) {
+    const size = fitWithin(width, height, MAX_EDGE);
+    assert.ok(size.width <= MAX_EDGE && size.height <= MAX_EDGE, `${width}x${height}`);
+    assert.ok(size.width >= 1 && size.height >= 1, `${width}x${height}`);
+  }
+});
+
+test('photo paths resolve against the API origin and name no other host', () => {
+  const thumb = '/photos/2026/ChIJx/abc-thumb.jpg';
+  assert.equal(
+    mediaUrl(thumb, '/api', 'https://kauaiholidaylights.com/?d=ChIJx'),
+    'https://kauaiholidaylights.com/photos/2026/ChIJx/abc-thumb.jpg',
+  );
+  assert.equal(
+    mediaUrl(thumb, 'https://d123.cloudfront.net/api', 'http://localhost:8000/'),
+    'https://d123.cloudfront.net/photos/2026/ChIJx/abc-thumb.jpg',
+  );
+  assert.equal(mediaUrl('//evil.example/x.jpg', '/api', 'https://kauaiholidaylights.com/'), null);
+  assert.equal(mediaUrl('https://evil.example/x.jpg', '/api', 'https://kauaiholidaylights.com/'), null);
+});
+
+test('photo count label is empty for none', () => {
+  assert.equal(photosLabel(0), '');
+  assert.equal(photosLabel(1), '1 photo');
+  assert.equal(photosLabel(3), '3 photos');
+});

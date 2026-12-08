@@ -10,7 +10,7 @@ from holiday_lights.errors import ApiError, ErrorCode
 from holiday_lights.obs import Metric
 from holiday_lights.rate_limit import RateAction
 from holiday_lights.routes.geocode import resolve_place
-from holiday_lights.routes.shapes import display_json, note_json
+from holiday_lights.routes.shapes import display_json, note_json, photo_json
 from holiday_lights.store import (
     AddNoteOutcome,
     Coordinates,
@@ -81,7 +81,7 @@ def list_displays(ctx: AppContext, request: Request) -> Response:
 
 
 def get_display(ctx: AppContext, request: Request) -> Response:
-    """Return one display with its visible notes.
+    """Return one display with its visible notes and approved photos.
 
     Parameters
     ----------
@@ -93,7 +93,7 @@ def get_display(ctx: AppContext, request: Request) -> Response:
     Returns
     -------
     Response
-        200 ``{placeId, lat, lng, notes: [{id, text, createdAt}], photos: []}``.
+        200 ``{placeId, lat, lng, notes: [{id, text, createdAt}], photos: [{id, url, thumbUrl, caption?}]}``.
 
     Raises
     ------
@@ -117,7 +117,7 @@ def get_display(ctx: AppContext, request: Request) -> Response:
             "lat": coords.lat,
             "lng": coords.lng,
             "notes": [note_json(note) for note in entry.visible_notes()],
-            "photos": [],
+            "photos": [photo_json(photo) for photo in entry.approved_photos()],
         },
     )
 

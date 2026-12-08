@@ -1,5 +1,6 @@
 // The "Add lights" sheet (PLAN §5.3): type an address with suggestions, or use the current location; pick
-// from "Did you mean…?" when the match is loose; confirm with a preview pin; add an optional note.
+// from "Did you mean…?" when the match is loose; confirm with a preview pin; add an optional note and
+// photos. The photos are uploaded after the display is saved, with their progress in its panel.
 
 import { api, describeError } from './api.js';
 import { byId, el } from './dom.js';
@@ -28,7 +29,7 @@ const LANGUAGE = 'en';
  * @property {google.maps.PlacesLibrary} places
  * @property {Settings} settings
  * @property {MapView} mapView
- * @property {(result: AddResult) => void} onAdded
+ * @property {(result: AddResult, photos: File[]) => void} onAdded Gets the photos to upload, if any.
  * @property {(display: DisplaySummary) => void} onShowExisting The visitor says a nearby display is theirs.
  */
 
@@ -43,6 +44,8 @@ export class AddFlow {
     this.message = byId('add-message', HTMLElement);
     this.note = byId('add-note', HTMLTextAreaElement);
     this.counter = byId('add-counter', HTMLElement);
+    this.photos = byId('add-photos', HTMLInputElement);
+    this.photosHint = byId('add-photos-hint', HTMLElement);
     this.submit = byId('confirm-submit', HTMLButtonElement);
     this.nearby = byId('confirm-nearby', HTMLElement);
     this.nearbyList = byId('nearby-list', HTMLUListElement);
@@ -75,6 +78,7 @@ export class AddFlow {
       void this.save();
     });
     this.note.addEventListener('input', () => this.updateCounter());
+    this.photos.addEventListener('change', () => this.updateCounter());
     byId('add-close', HTMLButtonElement).addEventListener('click', () => this.close());
     this.sheet.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
@@ -90,6 +94,7 @@ export class AddFlow {
     this.chosen = null;
     this.input.value = '';
     this.note.value = '';
+    this.photos.value = '';
     this.updateCounter();
     this.hideSuggestions();
     this.sessionToken = new this.options.places.AutocompleteSessionToken();
@@ -359,10 +364,18 @@ export class AddFlow {
     this.nearby.hidden = displays.length === 0;
   }
 
+  /** The note's characters left, and the photo count against the per-request limit. */
   updateCounter() {
-    const left = charsLeft(this.note.value, this.options.settings.limits.noteMaxChars);
+    const { noteMaxChars, photosPerRequest } = this.options.settings.limits;
+    const left = charsLeft(this.note.value, noteMaxChars);
     this.counter.textContent = left >= 0 ? `${left} left` : `${-left} too many`;
-    this.submit.disabled = left < 0;
+    const photos = this.photos.files?.length ?? 0;
+    const tooManyPhotos = photos > photosPerRequest;
+    this.photosHint.textContent = tooManyPhotos
+      ? `Choose up to ${photosPerRequest} photos.`
+      : `Up to ${photosPerRequest}. They appear after a quick check.`;
+    this.photosHint.classList.toggle('error', tooManyPhotos);
+    this.submit.disabled = left < 0 || tooManyPhotos;
   }
 
   async save() {
@@ -372,9 +385,10 @@ export class AddFlow {
     this.setBusy(true);
     try {
       const result = await api.addDisplay(this.chosen.placeId, normalizeText(this.note.value));
+      const photos = Array.from(this.photos.files ?? []);
       this.setBusy(false);
       this.close();
-      this.options.onAdded(result);
+      this.options.onAdded(result, photos);
       if (result.created) {
         toast('Added! Your tree is on the map. Mahalo!');
       } else if (result.noteAdded) {
