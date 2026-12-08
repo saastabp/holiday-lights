@@ -868,10 +868,10 @@ Tests that write data run in dev only and clean up with the CLI.
   - [x] Monthly spend limit on the `holiday-lights` workspace
   - [x] Night style `holiday-lights-dark` attached to the Map ID's Dark slot
 - **M1 — Launch** (as soon as possible; target within 24 hours of 2026-12-07). *Status 2026-12-08: built
-  and passing `scripts/check`; not yet deployed. Before the first deploy: set `alertEmail` in both params
-  files. Within about 24 hours of the first deploy, activate the `Project` and `Stage` cost allocation
-  tags. After the dev deploy, add the dev CloudFront domain to the dev browser key's website restrictions.
-  Reserved concurrency waits on a Lambda quota increase (§7.1).*
+  and passing `scripts/check` (commit `db64a8c`). Dev is deployed and `scripts/smoke dev` passed; the dev
+  CloudFront domain is on the dev browser key, and the site works on desktop and on a phone. Prod deploy
+  next. Still to do: activate the `Project` and `Stage` cost allocation tags within about 24 hours of the
+  first deploy, and set reserved concurrency once the Lambda quota increase is approved (§7.1).*
   - stacks: `holiday-lights-artifacts`, `holiday-lights-dev`, then `holiday-lights-prod` with the apex and
     `www`: buckets, CloudFront with security headers and CSP, HTTP API, the `api` Lambda, table, SNS alerts,
     logging, the `api` error alarm and the AWS Budget;
