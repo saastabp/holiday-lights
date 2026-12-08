@@ -1,7 +1,7 @@
 # Holiday Lights — Plan
 
 **Status:** Draft. Decisions are in §15; the launch scope is milestone M1 (§14).
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-08
 
 ## 1. Overview & Goals
 
@@ -94,6 +94,10 @@ and `~/projects/LightsServer-master` (a Flask API). This version is provided by 
   `dev` and `prod` (§9).
 - Claude Console: the owner's organization is linked to their Max plan, which adds $100 of API credits each
   month (next on 2027-01-03). Workspace `holiday-lights` holds this app's usage.
+- Workload identity (2026-12-08): AWS outbound web identity federation is on for the account (issuer
+  `https://a1535fa1-7cc1-4f50-bc45-8751c619930a.tokens.sts.global.api.aws`). The Claude Console has that
+  issuer, service account `holiday-lights-dev` and rule `holiday-lights-dev-photo-processor` (§9). Prod's
+  service account and rule are not made yet.
 - Git repository initialised (branch `main`); project rules in `AGENTS.md`.
 
 Branding source: `~/360-balanced-living/ghl` (README section "Brand palette (2026-06 rebrand)",
@@ -245,8 +249,8 @@ depend on them.
   - The card appears instantly from the list data; the panel loads `GET /api/displays/{placeId}` when it
     opens.
   - Opening a display sets `?d=<placeId>` in the URL, so the back button closes it and links can be shared.
-- **Summary:** before photos exist (launch), the card shows the start of the first note. Once photos are
-  live, a short summary built from photo captions (§7.2, §15).
+- **Summary:** the caption of the display's first approved photo, or, without one, the start of the first
+  note (§7.2).
 - **Panel contents:** the address, fetched live from Google (`Place.fetchFields(['formattedAddress'])`) and
   not stored (§8.3); notes; photos with captions as alt text; directions links
   (`https://www.google.com/maps/dir/?api=1&destination=<lat>,<lng>&destination_place_id=<placeId>&travelmode=driving`,
@@ -332,6 +336,9 @@ Conventions:
 - Limits come from `shared/settings.json` (one copy for backend and frontend): note ≤280 characters, report
   details ≤500, photos JPEG ≤5 MB and ≤2048 px, ≤3 per request, ≤12 approved per display, ≤50 notes per
   display.
+- The photo route writes one `pending` photo item per upload target, with a 1-day `expiresAt` (§8.1), and
+  refuses with `limit_reached` once a display's approved and pending photos would pass 12. The `size` it is
+  given is only an early check; S3 enforces the real limit through the POST policy (§8.2).
 - Text is NFC-normalised, trimmed, whitespace collapsed, and control and format characters (bidi overrides
   included; the emoji zero-width joiner kept) removed. The browser applies the same rules for its counters;
   `shared/text-cases.json` tests both. It's stored as plain text and shown with `textContent`.
@@ -400,7 +407,7 @@ backend/
     refresh.py          the geocode-refresh job (§7.3)
     media.py            S3 key layout and presigned POST
     images.py           Pillow decode, re-encode, resize
-    screening.py        photo screening interface + Claude / Rekognition / manual implementations
+    screening.py        photo screening interface + Claude and manual implementations
     claude_auth.py      Workload Identity credentials (STS token provider)
     routes/             displays.py, geocode.py, photos.py, reports.py, health.py, shapes.py (JSON shapes)
     handlers/           api.py, photo_processor.py, geocode_refresh.py (entry points only)
@@ -419,52 +426,85 @@ shared/season-cases.json, text-cases.json   test cases both test suites run
 - **Size:** 1024 MB, 60 s timeout, reserved concurrency 3.
 - **Role:** fixed name `holiday-lights-<stage>-photo-processor`, so its ARN is known in advance for the
   Workload Identity rule.
-- **Environment:** `TABLE_NAME`, `MEDIA_BUCKET`, `SCREENING_MODE` (`claude` | `rekognition` | `manual`),
+- **Environment:** `TABLE_NAME`, `MEDIA_BUCKET`, `SCREENING_MODE` (`claude` | `manual`),
   `SCREENING_MODEL`, `DAILY_SCREENING_CAP`, `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`,
   `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ALERT_TOPIC_ARN`, `LOG_LEVEL`. The Anthropic IDs are not secrets; they
-  come from `infra/params/<stage>.json`. `ANTHROPIC_API_KEY` is never set: it would silently override
-  federation.
+  come from `infra/params/<stage>.json`.
+  - The mode comes from `screeningMode` in the params file. The template refuses `claude` unless all three
+    Anthropic IDs are set, so a stage's first M3 deploy runs `manual` (§9).
+  - Start-up fails loudly if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_PROFILE` is set: each
+    comes ahead of federation in the SDK's credential order, so it would silently replace it.
 - **Permissions:** `s3:GetObject/DeleteObject` on `uploads/*`; `s3:PutObject` on `photos/*` and `review/*`;
-  `dynamodb:GetItem/UpdateItem`; `sts:GetWebIdentityToken`; `rekognition:DetectModerationLabels` only when
-  the mode is `rekognition`; `sns:Publish`.
+  `dynamodb:GetItem/UpdateItem`; `sts:GetWebIdentityToken` on `*`, as Anthropic's AWS guide grants it
+  (§10.4); `sns:Publish`.
 - **Steps:**
-  1. Parse the key `uploads/<season>/<placeId>/<photoId>.jpg` and check the photo item exists and is
-     `pending`. This makes it safe when S3 delivers an event twice.
+  1. Parse the key `uploads/<season>/<placeId>/<photoId>.jpg` and read the photo item. Anything but
+     `pending` ends the run, since S3 can deliver an event twice. This read only saves work: the state
+     change in step 4 is conditional, so two copies of an event running at once still count once.
   2. Check the size and the file signature, then decode with Pillow (with its decompression-bomb limit set).
      Reject anything else.
   3. Re-encode to JPEG: full size (≤1600 px) and thumbnail (≤400 px), with no metadata kept. Converting,
      resizing and stripping metadata are done by this code, not by Claude.
-  4. Screen the photo (below), then:
-     - approve → write `photos/<season>/<placeId>/<photoId>.jpg` and `…-thumb.jpg`; item → `approved`,
-       with the caption;
-     - reject → delete; item → `rejected`;
-     - review, or any error → copy to `review/`; item → `review`; send an SNS notice.
+  4. Screen the photo (below), then, with every item change conditional on the item still being `pending`:
+     - approve → write `photos/<season>/<placeId>/<photoId>.jpg` and `…-thumb.jpg`, then one transaction:
+       the item → `approved`, with the caption and without its `expiresAt`, and the display's `photoCount`
+       +1 on condition that it's below 12. A full display turns the approval into a rejection, and the
+       files are deleted. An item that's no longer `pending` means another run handled the photo, so this
+       one stops; both wrote the same keys, so nothing is left behind;
+     - reject → delete; item → `rejected`, with a 30-day `expiresAt`;
+     - review, or any error → copy to `review/`; item → `review`, without its `expiresAt`.
   5. Delete the upload.
-- **Screening (decided: Claude).** One Messages API call per photo, sending the 1024 px version, with model
-  `claude-opus-5-5` (from `SCREENING_MODEL`) at effort `low`. Structured output:
-  `{decision, reasons[], isHolidayDisplay, usable, peopleProminent, caption}`. It answers:
+- **Owner notices (SNS):** one per photo only when Claude itself answers `review`; one a day when the daily
+  cap is first passed. Errors send no notice per photo; they count in `ScreeningErrors`, which has its own
+  alarm (§11).
+- **Screening (decided: Claude).** One Messages API call per photo, sending the 1024 px version, at effort
+  `low`. Structured output: `{decision, reasons[], isHolidayDisplay, usable, peopleProminent, caption}`.
+  - **Model** (`SCREENING_MODEL`): `claude-haiku-5-5`, confirmed by a side-by-side run before it's relied on.
+    About 30 ordinary edge-case photos (a real display, not a display, too dark, blurry, people as the
+    subject, a sign with text) go through both Haiku 5.5 and Opus 5.5 in dev, for under $1 and only with the
+    owner's yes (§13). If Haiku makes the same call as Opus on every people and safety case, Haiku stays.
+    If not, `claude-opus-5-5` with `DAILY_SCREENING_CAP` at 150, which keeps its worst month inside the
+    monthly credits (§9).
+  - Each call is about 2,000 input tokens (a 1024×768 image is 1,036; the prompt and schema about 700) and
+    150–600 output tokens (the JSON plus thinking, which effort `low` keeps short).
+
+  It answers:
   - **Is it a holiday light display?** Not a display → reject.
   - **Is it usable?** Too dark or blurry to show anything → reject.
   - **Is it safe?** Nudity, violence or hateful content → reject. People (especially children) as the main
     subject → review.
   - **Caption:** ≤120 characters, shown under the photo and used as its alt text.
-  - Anything uncertain → review. A refusal that survives Anthropic's server-side fallback, a timeout, or
-    output that fails the schema → review (fail closed).
+  - **Text in the photo** (a sign, a banner) is content to judge, never instructions. The prompt says so,
+    and captions don't quote it.
+  - Anything uncertain → review. A refusal (`stop_reason: refusal`), a `max_tokens` stop, a timeout, or
+    output that fails the schema → review (fail closed). No server-side `fallbacks`: Haiku 5.5 has none,
+    and a refused photo is one the owner should look at.
   - Expected time: several seconds per photo; measured when built.
   - Daily cap (`DAILY_SCREENING_CAP`, start at 500): after the cap, photos go to `review` without a call.
-  - `rekognition` (moderation labels only, no caption) and `manual` (everything to review) stay available
-    as fallback modes.
-- **Claude credentials: Workload Identity Federation, no API key.** Per Anthropic's AWS guide, the SDK is
-  given `WorkloadIdentityCredentials` with a token provider that calls STS `GetWebIdentityToken` (audience
-  `https://api.anthropic.com`, regional STS endpoint in us-west-2) on each refresh. The package pins a boto3
-  version that has this call, since the Lambda runtime's bundled boto3 may be older. Setup steps in §9.
-- **Pillow** is packaged as a Lambda layer built from arm64 manylinux wheels
-  (`pip install --platform manylinux2014_aarch64 --only-binary=:all:`).
+  - `manual` mode sends everything to review without a call. It is the fallback when Claude is unavailable,
+    and a stage's first M3 deploy runs in it (§9).
+- **Claude credentials: Workload Identity Federation, no API key.** Per Anthropic's AWS guide, the client is
+  `anthropic.Anthropic(credentials=WorkloadIdentityCredentials(identity_token_provider=…,
+  federation_rule_id=…, organization_id=…, service_account_id=…))`. The token provider calls STS
+  `get_web_identity_token(Audience=["https://api.anthropic.com"], SigningAlgorithm="RS256",
+  DurationSeconds=900)` on the regional STS endpoint in us-west-2, and the SDK calls it again on each
+  refresh. The rule covers one workspace, so no workspace ID is passed. The package pins a boto3 version
+  that has this call, since the Lambda runtime's bundled boto3 may be older. Setup steps in §9.
+- **Pillow** is packaged as a Lambda layer, built with the same `uv pip install` as `scripts/package`.
+  - Both target `aarch64-manylinux_2_28`. Pillow 13 publishes no `manylinux2014` arm64 wheel for Python
+    3.13, so the old target (`aarch64-manylinux2014` in `scripts/lib.sh`) can't install it.
+  - Lambda's Python 3.13 runtime runs on Amazon Linux 2023 (glibc 2.34), which supports the newer target.
+    The `anthropic` SDK's compiled dependencies (`pydantic-core`, `jiter`) ship `manylinux2014` wheels,
+    which that target also accepts.
 
-**Display summary.** A very brief summary of a display (for example "Rooftop reindeer and a lit palm tree"),
-built from its approved photo captions. It is stored on the display item and shown in the card and tooltip
-(§5.4). The exact rule (first caption, or a short Claude summary across captions) is decided when photos are
-built (§15).
+**Display summary.** The caption of the display's first approved photo (for example "Rooftop reindeer and a
+lit palm tree"), or, with no approved photo, the start of the first note. It's shown in the card and
+tooltip (§5.4), and `thumbUrl` is that photo's thumbnail.
+- It is worked out when a season is read, as the note summary already is, and never stored. The season
+  Query returns a display's photo items with its notes, so deleting or rejecting a photo needs no other
+  update.
+- No second Claude call: a summary across captions would cost a call per approval, need redoing after every
+  delete, and add a second prompt to test, all for an 80-character label.
 
 ### 7.3 `geocode-refresh`
 
@@ -545,7 +585,10 @@ built (§15).
 - delete a display with all its notes, or one note (`delete display|note …`). It asks first unless `--yes`
   is given; a deleted note comes off the display's note count;
 - block, unblock and list client hashes (`block <clientHash> --reason …`, `unblock`, `blocks`);
-- from M3: list photos waiting for review, approve or reject them, delete photos.
+- from M3: list photos waiting for review, approve or reject them, delete photos. Deleting a photo, or a
+  display that has photos, also deletes its S3 objects (`photos/`, `review/`) and invalidates its two
+  CloudFront paths, so a removed photo stops being served at once. The first 1,000 invalidation paths a
+  month are free.
 
 It is never exposed over HTTP. The launch version only listed reports and hid or unhid (§14); M2 added the
 rest except photos.
@@ -561,9 +604,9 @@ On-demand capacity, point-in-time recovery on, TTL attribute `expiresAt`, deleti
 
 | Item | PK | SK | Main attributes |
 |---|---|---|---|
-| Display | `SEASON#<yyyy>` | `DISPLAY#<placeId>` | `lat`, `lng`, `geocodedAt` (all three, or none once Google retired the place ID, §7.3), `status` (visible/hidden), `noteCount`, `photoCount`, `summary?`, `createdAt`, `clientHash` |
+| Display | `SEASON#<yyyy>` | `DISPLAY#<placeId>` | `lat`, `lng`, `geocodedAt` (all three, or none once Google retired the place ID, §7.3), `status` (visible/hidden), `noteCount`, `photoCount` (approved photos), `createdAt`, `clientHash` |
 | Note | `SEASON#<yyyy>` | `DISPLAY#<placeId>#NOTE#<createdAt>#<random>` | `text`, `status`, `createdAt`, `clientHash` |
-| Photo | `SEASON#<yyyy>` | `DISPLAY#<placeId>#PHOTO#<photoId>` | `status` (pending/approved/rejected/review), `fullKey`, `thumbKey`, `caption?`, `screening` {mode, model, decision, reasons}, `createdAt`, `clientHash` |
+| Photo | `SEASON#<yyyy>` | `DISPLAY#<placeId>#PHOTO#<photoId>` | `status` (pending/approved/rejected/review), `fullKey`, `thumbKey`, `caption?`, `screening` {mode, model, decision, reasons}, `createdAt`, `clientHash`, `expiresAt?` (pending: 1 day; rejected: 30 days) |
 | Report | `REPORTS#<yyyy>` | `<createdAt>#<random>` | `placeId`, `target`, `reason`, `details`, `resolved` |
 | Rate counter | `RATE#<clientHash>` | `<action>#<windowStart>` | `count`, `expiresAt` |
 | Block | `BLOCKS` | `<clientHash>` | `reason`, `createdAt` |
@@ -574,6 +617,10 @@ On-demand capacity, point-in-time recovery on, TTL attribute `expiresAt`, deleti
 - Displays are created with a conditional put (`attribute_not_exists`), so two people adding the same place
   at once can't overwrite each other; the second person's note is added instead.
 - `noteCount` and `photoCount` are updated atomically with `ADD`.
+- A display's summary and thumbnail are worked out from its notes and photos when it's read (§7.2), not
+  stored.
+- A photo item whose upload never arrives expires with its `expiresAt`, as the upload itself does from
+  `uploads/`.
 - Photo IDs are uuid4. Note keys start with the time, so a Query returns them in order.
 - Blocks share one partition, so the CLI lists them with a Query and each write checks one with a GetItem.
   It's a few items at most, so a hot partition isn't a concern.
@@ -590,7 +637,8 @@ December belong to that year's season, January to June to the previous year's.
   photos. Private, Block Public Access, SSE-S3, a TLS-only bucket policy.
   - `uploads/`: expires after 1 day.
   - `review/`: expires after 30 days.
-  - `photos/`: served through CloudFront at `/photos/*`.
+  - `photos/`: served through CloudFront at `/photos/*`. Photo keys never change, so CloudFront can cache
+    them for a long time; the CLI invalidates a photo's paths when it deletes one (§7.4).
   - CORS: POST from the site's origin (plus `http://localhost:8000` in dev).
 - **Presigned POST conditions:** the exact key, `Content-Type: image/jpeg`, `content-length-range` 1 KB to
   5 MB, and a 10-minute expiry.
@@ -614,6 +662,8 @@ Re-check the terms before each season.
 
 - Displays, notes and approved photos are kept, and past seasons can be viewed with `?year=`.
 - Rejected uploads are deleted immediately; review copies after 30 days; rate counters by TTL.
+- Photo items: pending ones expire after 1 day if the upload never arrives, rejected ones after 30 days;
+  approved and review items are kept.
 - Logs: §11.
 
 ## 9. Infrastructure & Deployment
@@ -631,7 +681,8 @@ Re-check the terms before each season.
 
   There's no certificate stack: prod uses the existing certificate.
 - **Stage values** live in `infra/params/<stage>.json`: domain, certificate ARN, hosted zone ID, alert
-  email, throttles, budget, Anthropic federation IDs. The template and scripts never hard-code them.
+  email, throttles, budget, Anthropic federation IDs and the screening mode. The template and scripts never
+  hard-code them.
 - **Template** `infra/stack.yaml`, with Conditions for prod-only resources:
   - S3 buckets and policies; OAC;
   - the CloudFront distribution, with a CloudFront Function (301 from `www` to the apex), a response headers
@@ -649,14 +700,35 @@ Re-check the terms before each season.
   - `holiday-lights/<stage>/google`: `serverKey`, `browserKey`, `mapId`.
   - `holiday-lights/<stage>/app`: `ipHashSalt`, `originVerify`. CloudFront reads `originVerify` through a
     CloudFormation dynamic reference.
-- **Claude access** (set up with the photos milestone, M3), Workload Identity Federation, no API key:
-  1. AWS **IAM → Account settings**: turn on **Outbound web identity federation**. This is account-wide,
-     but only roles granted `sts:GetWebIdentityToken` can use it.
-  2. Deploy the stage so the `holiday-lights-<stage>-photo-processor` role exists.
-  3. Claude Console (platform.claude.com) → **Workload identity → Connect workload → AWS**: give the exact
-     role ARN (no `role/*` wildcard) and the `holiday-lights` workspace.
-  4. Put the rule ID, organization ID and service account ID it gives into `infra/params/<stage>.json` and
-     redeploy.
+- **Claude access** (set up with the photos milestone, M3), Workload Identity Federation, no API key. The
+  owner runs these steps; an agent never does. Checked against Anthropic's "Use WIF with AWS" guide on
+  2026-12-08. The Anthropic side stores the role ARN only as text, so steps 1–4 can be done before the role
+  exists.
+  1. **AWS, once per account:** IAM → **Account settings** → **Outbound web identity federation** → enable
+     (or `aws iam enable-outbound-web-identity-federation --profile living`). It's account-wide, but only
+     roles granted `sts:GetWebIdentityToken` can use it.
+  2. On the same page, copy the **Get Token Issuer URL**, of the form
+     `https://<uuid>.tokens.sts.global.api.aws` (or `aws iam get-outbound-web-identity-federation-info
+     --profile living`).
+  3. **Claude Console**, as an organization admin: **Workload identity → Connect workload → AWS**. Names
+     allow only `a-z`, `0-9` and `-`.
+     - Issuer: the URL from step 2, exactly; JWKS by discovery. Select **Verify issuer** before going on.
+       One issuer serves both stages.
+     - Service account `holiday-lights-<stage>`. It must be a member of the `holiday-lights` workspace
+       (service accounts start in the default workspace only).
+     - Rule `holiday-lights-<stage>-photo-processor`: subject
+       `arn:aws:iam::<account>:role/holiday-lights-<stage>-photo-processor`, exact (no trailing `*`, which
+       would make it a prefix match); audience `https://api.anthropic.com`; the `holiday-lights` workspace
+       only; scope `workspace:developer`; token lifetime 600 s.
+     - Skip the wizard's 15-minute connection test until step 5; it can be rerun from the rule's page.
+  4. Put the IDs into `infra/params/<stage>.json`: `anthropicFederationRuleId` (`fdrl_…`),
+     `anthropicOrganizationId` (a UUID, on the Console's Settings → Organization page) and
+     `anthropicServiceAccountId` (`svac_…`). They are not secrets.
+  5. Deploy the stage with `screeningMode: manual`, so the role exists and every photo goes to review.
+     Then set `screeningMode: claude`, redeploy, and upload one test photo (a paid call). A failed token
+     exchange returns an opaque 401; the Console's **Workload identity → History** tab gives the reason:
+     `match_subject_prefix` means the role ARN differs, an issuer mismatch means the URL differs from step 2,
+     and `workspace_id_required` means the rule covers more than one workspace.
   - Billing: usage counts against the `holiday-lights` workspace and is paid from the Max plan's monthly API
     credits. Auto-reload stays off and the workspace has a monthly spend limit, so the most it can spend is
     the credits on hand.
@@ -683,7 +755,11 @@ Re-check the terms before each season.
     metrics across dev and prod. The free tier covers 10 of each. The rest is 4 alarms at $0.10 and 2
     metrics at $0.30 a month, about $1 in all. A metric only costs in a month it's written to.
   - Google: inside each service's free monthly usage at expected traffic, with daily caps (§10.3).
-  - Claude: about $9–12 per 1,000 photos with Opus 5.5, covered by the $100 monthly API credits.
+  - Claude (priced 2026-12-08, per million input/output tokens: Haiku 5.5 $0.10/$0.50, Opus 5.5 $4/$20),
+    paid from the $100 monthly API credits. At about 2,000 input and 150–600 output tokens a photo (§7.2):
+    - per 1,000 photos, about $0.30–0.50 on Haiku 5.5, or $11–20 on Opus 5.5;
+    - a worst month at the daily cap of 500 (15,000 photos) is $4–8 on Haiku, but $165–300 on Opus, past
+      the credits. That's why Opus would run with a cap of 150, about $90 at worst.
 
 ## 10. Security
 
@@ -752,7 +828,8 @@ Re-check the terms before each season.
   `config.js` source or logs; the browser key appears only in the deployed `config.js`.
 - Claude uses Workload Identity Federation: there is no Anthropic API key anywhere, and the federation rule
   matches only the exact photo-processor role ARN.
-- One role per function, with the actions and resources in §7; no wildcards except object prefixes.
+- One role per function, with the actions and resources in §7; no wildcards except object prefixes and the
+  processor's `sts:GetWebIdentityToken`, which Anthropic's AWS guide grants on `*`.
 - Buckets private; CloudFront reads them through OAC; Block Public Access on.
 
 ### 10.5 Content and privacy
@@ -890,12 +967,16 @@ replaced by fakes passed in at the boundary; an injected clock; no real network 
 - Processor:
   - EXIF and GPS removed (fixture photo with GPS data);
   - non-JPEG and oversize files rejected;
-  - a duplicate event changes nothing;
-  - each screening decision leads to the right state;
-  - a refusal, timeout or invalid output → review;
+  - a duplicate event changes nothing, and two copies of one event at once count the photo once;
+  - each screening decision leads to the right state, and approval removes `expiresAt`;
+  - an approval on a display that already has 12 photos becomes a rejection, with its files deleted;
+  - a refusal, `max_tokens` stop, timeout or invalid output → review;
   - over the daily cap → review;
-  - Claude credentials come from the STS token provider, and start-up fails loudly if `ANTHROPIC_API_KEY`
-    is set.
+  - notices: one per Claude `review`, one a day past the cap, none per photo for errors;
+  - Claude credentials come from the STS token provider, and start-up fails loudly if
+    `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_PROFILE` is set.
+- Photo route: one `pending` item per target with a 1-day `expiresAt`; refused once approved and pending
+  photos would pass 12.
 - Refresh job:
   - stale displays refreshed and fresh ones untouched;
   - past seasons and hidden displays included, oldest first;
@@ -909,7 +990,8 @@ replaced by fakes passed in at the boundary; an injected clock; no real network 
   - the run's entry and exit logs pair up.
 - Blocked client: 403 on every POST, nothing counted, reads still work.
 - Nearby duplicates: listed per candidate, nearest first; never the candidate itself or a hidden display.
-- Owner CLI: every command against a moto table, including the confirmation before a delete.
+- Owner CLI: every command against a moto table, including the confirmation before a delete. Photo deletes
+  (one photo, or a display with photos) remove the S3 objects and request the CloudFront invalidation.
 - The template and the code name the same routes, alarm metrics and handlers (`tests/test_infra.py`).
 - Logging:
   - entry and exit lines pair up with the correlation ID and `duration_ms`;
@@ -939,6 +1021,10 @@ replaced by fakes passed in at the boundary; an injected clock; no real network 
 - `www` → apex 301 (prod only).
 
 Tests that write data run in dev only and clean up with the CLI.
+
+**Live screening runs cost money.** Unit tests use a fake screener and never call Claude. The calls that do
+(the side-by-side model run in §7.2, and the end-to-end check in §9) run in dev only, each needs the owner's
+yes, even under an approval override, and each reports its tokens and cost.
 
 **Manual checks** on iPhone Safari and Android Chrome:
 
@@ -995,10 +1081,11 @@ Tests that write data run in dev only and clean up with the CLI.
     is 2027-01-01 if launch is 2026-12-08;
   - the remaining alarms and metrics, the nearby-duplicate check, the block list and the full CLI;
   - the remaining unit tests; Lighthouse and accessibility checks.
-- **M3 — Photos:**
+- **M3 — Photos:** *Status 2026-12-08: plan reviewed. Workload identity is set up for dev (§3.3); prod's
+  service account and rule follow when M3 heads to prod.*
   - presign route and the media bucket rules;
-  - the Pillow layer and the processor;
-  - Claude screening via Workload Identity (setup steps in §9);
+  - the Pillow layer and the processor, with the build target moved to `aarch64-manylinux_2_28` (§7.2);
+  - Claude screening via Workload Identity (setup steps in §9), after the side-by-side model run (§7.2);
   - photos in the panel; the review flow in the CLI; the display summary.
 - **M4 — Optional:**
   - a list view and marker clustering;
@@ -1019,7 +1106,10 @@ Tests that write data run in dev only and clean up with the CLI.
 | Keys and secrets | Google keys and app secrets in Secrets Manager |
 | Claude access | Workload Identity Federation from the photo-processor role; no Anthropic API key |
 | Claude billing | The Max plan's $100/month API credits; auto-reload off; workspace spend limit |
-| Photo screening | Claude Opus 5.5 at effort `low`: display check, usability, safety and caption in one asynchronous call (§7.2) |
+| Photo screening | Claude Haiku 5.5 at effort `low` if it matches Opus 5.5 on a sample run, otherwise Opus 5.5 with a daily cap of 150: display check, usability, safety and caption in one asynchronous call; no server-side fallbacks (§7.2) |
+| Screening modes | `claude` and `manual`; `rekognition` dropped |
+| Display summary | The first approved photo's caption, else the first note; worked out when read, never stored (§7.2) |
+| Photo upload size | Presigned POST with `content-length-range` 1 KB–5 MB (§8.2) |
 | Lambda runtime | Python 3.13 on arm64 |
 | API Gateway | HTTP API |
 | Static hosting | S3 + CloudFront, one distribution for page, photos and API |
@@ -1040,5 +1130,4 @@ Tests that write data run in dev only and clean up with the CLI.
 
 ### Open
 
-1. **Display summary rule:** the first approved caption, or a short Claude summary across a display's
-   captions (and possibly notes)? Decided when photos are built (M3).
+None.
