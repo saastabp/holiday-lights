@@ -1,0 +1,901 @@
+# Holiday Lights — Plan
+
+**Status:** Draft. Decisions are in §15; the launch scope is milestone M1 (§14).
+**Last updated:** 2026-12-07
+
+## 1. Overview & Goals
+
+This is a modernized version of the Holiday Lights web Flask app. It uses the Google Maps Platform to show
+the locations of impressive holiday lighting displays in one region: the island of Kauaʻi, as in the
+original app. Anyone can add a display, with optional notes and photos, and everything added is visible to
+everyone who opens the site.
+
+It replaces the earlier 360 VR Hawaii version at the same domain, `kauaiholidaylights.com`. This version is
+provided by 360 Balanced Living.
+
+Goals:
+
+- Find displays on a phone-sized map and get directions in two taps.
+- Add a display in under a minute without an account: type an address (with suggestions and address
+  matching) or use the current location, then add an optional note and photos.
+- Nothing harmful stays public: photos are screened before they appear, anyone can report an entry, and the
+  owner can hide or delete anything.
+- Low running cost: AWS a few dollars a month (§9); Google Maps inside its free monthly usage, with daily caps.
+- Follow Google Maps Platform rules on storing Google content (§8.3).
+- Easy to maintain: static frontend with no build step, Python Lambdas, one CloudFormation template.
+
+## 2. Non-goals
+
+- This is not a user-based app. It is open for anyone to use and add content. There are no visitor accounts
+  or logins; the owner moderates with a command-line tool, not an admin web UI.
+- This is solely web-based, not a mobile app. It is a mobile-first web page.
+- No route planning or turn-by-turn navigation; directions hand off to Google Maps (or Apple Maps).
+- No comments, likes, ratings or threads; a display has notes and photos only.
+- No real-time push; the map refreshes by polling.
+- One region per deployment (Kauaʻi). The region is configuration, not code, but multi-region is not planned.
+- No import of the old app's data.
+
+## 3. Background
+
+### 3.1 The original app
+
+The original was provided by 360VRHawaii.com as two projects: `~/projects/LightsPage-main` (a static page)
+and `~/projects/LightsServer-master` (a Flask API). This version is provided by 360BalancedLiving.com.
+
+| Original feature | This version |
+|---|---|
+| Google map centred on Kauaʻi (22.063879, -159.507757), zoom 10 | Same centre and zoom; new entries limited to a box around Kauaʻi |
+| Christmas-tree marker per display; popup with address, note and directions links | Kept with new marker art; card and panel detail view (§5.4); directions use the Maps URLs `dir` action |
+| Add by typed address with autocomplete, or "Use Current Location" (reverse geocode) | Both kept; adds a confirm step and "Did you mean…?" for loose matches (§5.3) |
+| One optional note (≤256 characters) per address | Many notes per display (≤280 characters each); adding an existing place adds a note instead of overwriting |
+| `img_uri` field defined but never used | Photos implemented (§7.2) |
+| Season = calendar year; `?year=` in the URL | Season runs July–June in Hawaiʻi time, so January still shows the current season; `?year=` kept for past seasons |
+| Reloads markers every 60 seconds | Kept (only while the tab is visible), without duplicating markers |
+| Donate button for the Kauaʻi Independent Food Bank | Kept: links to https://www.kauaifoodbank.org/ |
+| Intro text by Donna King of 360 VR Hawaii | Reused with edits, signed by 360 Balanced Living (§5.2) |
+| Footer credit to 360 VR Hawaii | Credit to 360 Balanced Living (https://360balancedliving.com) |
+| Flask `GET /?op=init\|lookup\|add`; JSON files in a folder per year | API Gateway, Lambda, DynamoDB and S3 |
+
+### 3.2 Defects in the original that this version must not repeat
+
+1. Google Maps API key hard-coded in both repos, with the same key used in the browser and on the server.
+   This version uses new keys and keeps none in the repo (§10). The old key belongs to the old project, and
+   its owner should delete it.
+2. Stored XSS: notes were concatenated into the popup's HTML. This version builds the DOM with `textContent`
+   only and adds a CSP.
+3. Adding a place that already existed overwrote its note (files were named by place ID), and then the page
+   said "already registered".
+4. The 60-second refresh added every marker again, so duplicate markers piled up.
+5. Changes were made with GET requests, CORS allowed `*`, a `?host=` parameter let a link point the page at
+   any server, and notes containing `&` or `#` broke requests because URLs were built by string concatenation.
+6. Season = calendar year, so the map went blank on 1 January while lights were still up.
+7. Deprecated Google APIs: `google.maps.Marker` (deprecated February 2024) and
+   `google.maps.places.Autocomplete` (not available to new customers since March 2025). This version uses
+   `AdvancedMarkerElement` and `PlaceAutocompleteElement` (Places API (New)).
+8. Broken error handling: `sys.exc_info[0]`, bare `except`, errors returned with status 200,
+   `Content-Length` counted in characters, and `print` for logging.
+9. No rate limiting, moderation or delete path.
+10. Directions links used the `/maps/search/` action with `travelmode`, which that action ignores.
+
+### 3.3 Existing resources (checked 2026-12-07)
+
+- AWS account through the `living` SSO profile; deploy region us-west-2.
+- Domain `kauaiholidaylights.com` is registered in Route 53, with auto-renew on; it expires 2027-12-16.
+  Hosted zone `Z0165038U4GLYO7KU63U` holds only NS, SOA and two ACM validation CNAMEs. Keep the CNAMEs:
+  they let the certificate renew.
+- ACM certificate in us-east-1 for `kauaiholidaylights.com` and `www.kauaiholidaylights.com`, DNS-validated,
+  eligible for auto-renewal, not attached to anything:
+  `arn:aws:acm:us-east-1:730335513412:certificate/26828ee8-ba5d-4d9d-929a-b1b2fb6fb990`. It does not
+  cover `dev.`.
+- The old S3 buckets, CloudFront distribution and apex/www DNS records have been deleted.
+- Google Cloud project with Maps JavaScript API, Places API (New) and Geocoding API enabled; a Map ID
+  (JavaScript, vector, tilt and rotation off); three API keys whose restrictions were confirmed by test calls
+  (§10.3); daily caps on the three APIs; a $10/month budget alert.
+- Secrets Manager (us-west-2): `holiday-lights/<stage>/google` and `holiday-lights/<stage>/app` for both
+  `dev` and `prod` (§9).
+- Claude Console: the owner's organization is linked to their Max plan, which adds $100 of API credits each
+  month (next on 2027-01-03). Workspace `holiday-lights` holds this app's usage.
+- Git repository initialised (branch `main`); project rules in `AGENTS.md`.
+
+Branding source: `~/360-balanced-living/ghl` (README section "Brand palette (2026-06 rebrand)",
+`assets/css/typography.css`, `assets/images/logos/`). Infrastructure pattern to follow:
+`~/360-balanced-living/ghl/portal/` (CloudFront in front of S3 and an HTTP API, Python Lambdas,
+`scripts/deploy`).
+
+## 4. Architecture
+
+```
+                    kauaiholidaylights.com (prod) / dxxxxxxxx.cloudfront.net (dev)
+Browser ──HTTPS──> CloudFront ── security headers, www → apex redirect
+   │                  ├── /*          ──> S3 web bucket (OAC)       frontend/ files
+   │                  ├── /photos/*   ──> S3 media bucket (OAC)     approved photos
+   │                  └── /api/*      ──> API Gateway HTTP API ──> Lambda `api`
+   │                                       (+ X-Origin-Verify)         ├──> DynamoDB table
+   │                                                                   ├──> Google Geocoding API
+   │                                                                   ├──> Secrets Manager
+   │                                                                   └──> SNS alerts (reports)
+   ├── presigned POST ──> S3 media bucket uploads/ ──(ObjectCreated)──> Lambda `photo-processor`
+   │                                                                   ├──> Claude API (Workload Identity, §7.2)
+   │                                                                   └──> DynamoDB, S3 photos/
+   └── Google Maps JavaScript API + Places API (New)   (browser key, website-restricted)
+
+EventBridge Scheduler (weekly) ──> Lambda `geocode-refresh` ──> Geocoding API, DynamoDB
+```
+
+Main choices:
+
+- One CloudFront distribution serves the page, the photos and the API: everything is on one origin (no CORS
+  in prod), with one certificate and one place for security headers.
+- API Gateway **HTTP API**, not REST API. It is cheaper and simpler, and nothing here needs REST API
+  features (usage plans, API keys, request models, attaching WAF directly; WAF, if ever needed, attaches to
+  CloudFront).
+- Lambda on Python 3.13, arm64: one code package with three handlers.
+- DynamoDB single table, on-demand; S3 for photos.
+- Two stages: `dev` on its default CloudFront domain, `prod` on the apex and `www`.
+
+Request flows:
+
+- **View:** the page loads, Maps JS loads, then `GET /api/displays?year=` (cached 30 s at CloudFront) draws
+  the markers. The list refreshes every 60 s while the tab is visible.
+- **Add:** the user picks a suggestion, types an address or uses their location. `POST /api/geocode` returns
+  candidates, the user confirms one, and `POST /api/displays {placeId, note}` saves it. The server looks up
+  the place ID itself (it never trusts coordinates from the browser), checks the Kauaʻi box, removes
+  duplicates and saves.
+- **Photo:** `POST /api/displays/{placeId}/photos` returns presigned POST targets. The browser uploads a
+  JPEG to `uploads/`, the S3 event starts the processor, which re-encodes, strips metadata and screens the
+  photo; approved photos go to `photos/`. The uploader never waits for screening.
+- **Refresh:** a weekly job looks up again any display whose coordinates are older than 25 days (Google's
+  30-day rule, §8.3).
+
+## 5. Frontend
+
+### 5.1 Principles
+
+- Mobile first: most visitors use phones, often from a car. The map fills the screen; everything else
+  opens in a card, panel or sheet.
+- Static HTML, CSS and ES modules; no framework (React was judged overkill for four interactive pieces, and
+  Bootstrap would fight the brand and lacks a draggable bottom card) and no build step. Fonts self-hosted;
+  no third-party scripts except Google Maps.
+- Accessible, aiming for WCAG 2.1 AA: keyboard-focusable markers (`gmpClickable`), labelled controls, focus
+  managed in panels and dialogs (native `<dialog>` where a modal is needed), `prefers-reduced-motion`
+  respected.
+
+### 5.2 Layout
+
+- Header bar (navy) with the 360 Balanced Living nav logo (`360-balanced-living-logo-NAV-darkbg.svg`), the
+  title "Kauaʻi Holiday Lights" and an info button.
+- Map filling the rest of the screen (`100dvh`). Centre (22.063879, -159.507757), zoom 10, the Map ID from
+  config with a **night style** attached to it in the Google Cloud console (no code change), tilt and
+  rotation off, panning limited to around Kauaʻi. Custom marker: our own tree SVG in brand gold and
+  terracotta (not the old emoji PNG).
+- "Add lights" floating button (terracotta) that opens the add sheet.
+- Info panel, opened automatically on the first visit and from the info button afterwards:
+  - intro text (below);
+  - donate button → https://www.kauaifoodbank.org/ (Kauaʻi Independent Food Bank);
+  - season picker for past seasons (`?year=`);
+  - how to use the map, privacy note, "Report a problem";
+  - credit "Brought to you by 360 Balanced Living" → https://360balancedliving.com, with the inline logo.
+  - No social links.
+- Feedback through toasts and inline messages, never `alert()`. Error messages include a short reference
+  (the correlation ID).
+
+Intro text: the original intro, with the paragraph about the 2023 update removed, the donate sentence
+updated and the signature changed. Draft:
+
+> This is a passion project — we LOVE holiday lights! Our family tradition was to load into the car and go
+> find as many lights as possible. We have continued that tradition with the grandkids, and if this is not
+> already a holiday tradition with your family, we hope you can start it this season.
+>
+> Add an address you want to see on the map and a Christmas tree appears right away. You can leave a short
+> description, too.
+>
+> This map is free to use! If you've enjoyed it even a little, please consider donating to the Kauaʻi
+> Independent Food Bank to help others.
+>
+> We are so fortunate to have so many families decorate their homes for all our enjoyment, so to them a big
+> Mahalo Nui Loa!
+>
+> — 360 Balanced Living
+
+### 5.3 Adding a display
+
+There are two ways to give the location. Both end in a confirm step that shows a preview pin and the matched
+address.
+
+1. **Type an address or cross streets** (for example "Kuhio Hwy & Kipapa Rd"). `PlaceAutocompleteElement`
+   (Places API (New)) suggests matches while typing, limited to the Kauaʻi box and the US.
+   - Picking a suggestion sends its place ID to `POST /api/geocode`.
+   - Submitting typed text without picking sends `POST /api/geocode {address}`. The server geocodes it,
+     biased to Kauaʻi, with `components=country:US|administrative_area:HI`:
+     - one full match inside the box → confirm;
+     - a partial match or several matches → a "Did you mean…?" list;
+     - no match, or outside Kauaʻi → a message, and nothing is saved.
+2. **Use my location:** browser geolocation → `POST /api/geocode {lat, lng}` → the nearest street addresses
+   → the user picks one. Coordinates outside the box are rejected before any call to Google.
+
+After confirming: an optional note (≤280 characters, with a live counter) and optional photos (≤3 per
+submission), then Submit → `POST /api/displays`, followed by the photo uploads.
+
+- If the place is already on the map this season, the note is added to it and the user is told ("Already on
+  the map — your note was added").
+- If another display is within `NEARBY_DUPLICATE_METERS` (start at 30 m), the confirm step lists it ("Is it
+  one of these?") so the user can add the note there instead.
+
+### 5.4 Display details
+
+Recommended pattern (the one most map apps use). The details are refined during the build; the API doesn't
+depend on them.
+
+- **Phone:** tapping a marker highlights it and slides up a small card from the bottom: thumbnail, short
+  summary, number of notes and a **Directions** button. Tapping the card or swiping it up opens a
+  full-height panel: photos (swipe through them), all notes, Add note, Add photo, Report. Swiping down
+  closes it. The map pans so the selected marker isn't hidden behind the card.
+- **Desktop:** hovering over a marker, or reaching it with the keyboard, shows a small tooltip with the
+  summary. Clicking opens a side panel, not a modal, so the map stays visible and usable.
+- **Rules:**
+  - Hover only previews; nothing is available only on hover, because phones have no hover.
+  - Directions are always one tap from the card.
+  - The card appears instantly from the list data; the panel loads `GET /api/displays/{placeId}` when it
+    opens.
+  - Opening a display sets `?d=<placeId>` in the URL, so the back button closes it and links can be shared.
+- **Summary:** before photos exist (launch), the card shows the start of the first note. Once photos are
+  live, a short summary built from photo captions (§7.2, §15).
+- **Panel contents:** the address, fetched live from Google (`Place.fetchFields(['formattedAddress'])`) and
+  not stored (§8.3); notes; photos with captions as alt text; directions links
+  (`https://www.google.com/maps/dir/?api=1&destination=<lat>,<lng>&destination_place_id=<placeId>&travelmode=driving`,
+  and `walking`), plus an optional Apple Maps link on iOS.
+
+### 5.5 Photos (browser side)
+
+- `<input type="file" accept="image/*">` → decode with `createImageBitmap` → draw on a canvas at ≤2048 px on
+  the long edge → JPEG at quality 0.85. Re-encoding drops EXIF metadata, including GPS. iPhones' HEIC photos
+  are converted by the browser (check on a device).
+- Upload with the presigned POST (§6), with progress shown; a failed upload can be retried by the user.
+- After upload the uploader sees "Thanks! Your photo will appear after a quick check." Their own photo shows
+  on their screen straight away, marked "Checking…", until it's approved. Rejected photos simply don't
+  appear.
+
+### 5.6 Brand
+
+- Colour tokens in `css/tokens.css`:
+  - navy `#1F3B4D`: header, headings;
+  - terracotta `#C2483A`: buttons, emphasis (hover `#A23A2E`); white text on it is 4.9:1, which passes AA;
+  - gold `#D9A02C`: accents, markers, borders; never body text on cream;
+  - cream `#FBF8F2`: panels;
+  - gray `#555`: body text.
+- Fonts: Lato 400/700 for body text and Playfair Display for headings, self-hosted woff2 (OFL licence).
+- Logos copied from `ghl/assets/images/logos/` into `frontend/images/`.
+
+### 5.7 Files
+
+```
+frontend/
+  index.html
+  css/       tokens.css, app.css
+  fonts/     images/
+  js/
+    config.js          generated by scripts (gitignored): API base, Maps browser key, Map ID, settings
+    app.js             startup and wiring only
+    api.js             fetch wrapper: JSON, timeouts, correlation IDs, error mapping
+    maps-loader.js     loads Maps JS with importLibrary (no inline script)
+    map-view.js        map, markers, refresh
+    add-display.js     add sheet: suggestions, location, confirm, note, photos
+    display-details.js card and panel (§5.4)
+    photos.js          resize, re-encode, upload
+    season.js          season-year rule (pure)
+    dom.js             element builder; textContent only
+    toast.js  log.js
+  tests/               node:test unit tests for pure modules
+```
+
+- `scripts/deploy-web` and `scripts/dev-config` write `config.js` from Secrets Manager (browser key, Map ID)
+  and `shared/settings.json` (§12.1). A committed `config.example.js` documents its shape.
+- Local development: run `scripts/dev-config dev`, then `python3 -m http.server 8000 --directory frontend`.
+  The dev API allows `http://localhost:8000` through CORS.
+
+## 6. API
+
+Base path `/api` behind CloudFront; JSON in and out. HTTP API with Lambda proxy integration (payload format
+2.0); one `api` Lambda that routes on `routeKey`.
+
+| Method and path | Purpose | Request | Success response |
+|---|---|---|---|
+| `GET /api/health` | Smoke check | — | 200 `{ok, version, stage}` |
+| `GET /api/displays?year=YYYY` | List one season (default: current) | — | 200 `{season, displays: [{placeId, lat, lng, noteCount, photoCount, summary?, thumbUrl?}]}`, cached 30 s at CloudFront |
+| `GET /api/displays/{placeId}?year=YYYY` | One display's details | — | 200 `{placeId, lat, lng, notes: [{id, text, createdAt}], photos: [{id, url, thumbUrl, caption?}]}` |
+| `POST /api/geocode` | Resolve a location to candidates (nothing stored) | one of `{placeId}`, `{address}`, `{lat, lng}` | 200 `{candidates: [{placeId, address, lat, lng, partialMatch}], nearby: [{placeId, lat, lng}]}` |
+| `POST /api/displays` | Add a display to the current season | `{placeId, note?}` | 201 `{display, created: true}`, or 200 `{display, created: false, noteAdded}` |
+| `POST /api/displays/{placeId}/notes` | Add a note | `{text}` | 201 `{note}` |
+| `POST /api/displays/{placeId}/photos` | Get upload targets | `{files: [{contentType: "image/jpeg", size}]}` (≤3) | 201 `{uploads: [{photoId, url, fields}]}` |
+| `POST /api/reports` | Report a display, note or photo | `{placeId, target: {type, id?}, reason, details?}` | 202 `{received: true}` |
+
+Conventions:
+
+- Errors use `{"error": {"code", "message"}, "correlationId"}`. Codes: `validation_failed` 400,
+  `forbidden` 403, `not_found` 404, `outside_area` 422, `no_match` 422, `rate_limited` 429 (with
+  `Retry-After`), `upstream_unavailable` 503, `internal` 500.
+- `X-Correlation-Id` is accepted from the client if it matches `^[A-Za-z0-9-]{8,64}$`; otherwise one is
+  generated. It is returned in the response header.
+- Writes always go to the current season; a `year` on a write is rejected.
+- Request bodies ≤8 KB; unknown fields rejected; place IDs checked against a pattern.
+- Limits come from `shared/settings.json` (one copy for backend and frontend): note ≤280 characters, report
+  details ≤500, photos JPEG ≤5 MB and ≤2048 px, ≤3 per request, ≤12 approved per display, ≤50 notes per
+  display.
+- Text is trimmed, whitespace collapsed and control characters removed. It's stored as plain text and shown
+  with `textContent`.
+
+Throttling (starting values, set in `infra/params/<stage>.json`):
+
+- Stage default: 20 requests/s, burst 40. POST routes: 5 requests/s, burst 10.
+- Per client (hashed IP, DynamoDB counters, one-hour windows): geocode 30, displays 10, notes 20, photo
+  uploads 20, reports 10.
+
+Client IP comes from the `CloudFront-Viewer-Address` header, which CloudFront sets and a custom origin request
+policy forwards. It is trusted only because every request must also carry the `X-Origin-Verify` secret header
+that CloudFront adds (§10.2).
+
+## 7. Lambda Functions
+
+All three share:
+
+- Python 3.13 on arm64, from one code package (`backend/`).
+- JSON logs (Lambda `LoggingConfig: {LogFormat: JSON}`), with a log group and retention per function.
+- Settings read once at start-up into a frozen dataclass; AWS and HTTP clients created at module load and
+  reused.
+
+### 7.1 `api`
+
+- **Trigger:** the HTTP API routes in §6.
+- **Size:** 256 MB, 10 s timeout, reserved concurrency 20 (caps the cost of a flood).
+- **Environment:** `STAGE`, `TABLE_NAME`, `MEDIA_BUCKET`, `GOOGLE_SECRET_ID`, `APP_SECRET_ID`,
+  `ALERT_TOPIC_ARN`, `LOG_LEVEL`. Region, limits and season rules come from the packaged
+  `shared/settings.json`.
+- **Permissions:** `dynamodb:GetItem/Query/PutItem/UpdateItem` on the table; `s3:PutObject` on `uploads/*`
+  (presigned POSTs are signed with this role); `secretsmanager:GetSecretValue` on its two secrets;
+  `sns:Publish` on the alert topic.
+- **Behaviour:** check `X-Origin-Verify` first (403 without it); route; validate; rate-limit; call the
+  Geocoding API with a 3 s timeout and one retry on 5xx or timeout (using `urllib3.Retry`, not a hand-written
+  loop). Secrets are cached in memory for 5 minutes.
+
+Code layout (each module has one job; handlers are thin):
+
+```
+backend/
+  holiday_lights/
+    config.py           environment + settings.json → frozen Settings
+    obs.py              correlation IDs, entry/exit logging decorator, metrics
+    errors.py           API error types and their HTTP mapping
+    validation.py       request schemas and text normalisation
+    season.py           season-year rule
+    geo.py              region bounds and distance
+    google_geocode.py   Geocoding API client (key never logged)
+    store.py            DynamoDB access: keys, items, conditional writes
+    rate_limit.py       per-client counters and block list
+    media.py            S3 key layout and presigned POST
+    images.py           Pillow decode, re-encode, resize
+    screening.py        photo screening interface + Claude / Rekognition / manual implementations
+    claude_auth.py      Workload Identity credentials (STS token provider)
+    routes/             displays.py, geocode.py, photos.py, reports.py, health.py
+    handlers/           api.py, photo_processor.py, geocode_refresh.py (entry points only)
+  scripts/moderate.py   owner CLI (§7.4)
+  tests/
+  requirements.txt      exact pins
+  requirements-dev.txt
+shared/settings.json    region, limits, season rule (read by backend and frontend)
+```
+
+### 7.2 `photo-processor`
+
+- **Trigger:** S3 `ObjectCreated` on `uploads/`. Asynchronous invoke with 2 retries; on-failure destination
+  is the alerts SNS topic. The uploader never waits for it.
+- **Size:** 1024 MB, 60 s timeout, reserved concurrency 3.
+- **Role:** fixed name `holiday-lights-<stage>-photo-processor`, so its ARN is known in advance for the
+  Workload Identity rule.
+- **Environment:** `TABLE_NAME`, `MEDIA_BUCKET`, `SCREENING_MODE` (`claude` | `rekognition` | `manual`),
+  `SCREENING_MODEL`, `DAILY_SCREENING_CAP`, `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`,
+  `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ALERT_TOPIC_ARN`, `LOG_LEVEL`. The Anthropic IDs are not secrets; they
+  come from `infra/params/<stage>.json`. `ANTHROPIC_API_KEY` is never set: it would silently override
+  federation.
+- **Permissions:** `s3:GetObject/DeleteObject` on `uploads/*`; `s3:PutObject` on `photos/*` and `review/*`;
+  `dynamodb:GetItem/UpdateItem`; `sts:GetWebIdentityToken`; `rekognition:DetectModerationLabels` only when
+  the mode is `rekognition`; `sns:Publish`.
+- **Steps:**
+  1. Parse the key `uploads/<season>/<placeId>/<photoId>.jpg` and check the photo item exists and is
+     `pending`. This makes it safe when S3 delivers an event twice.
+  2. Check the size and the file signature, then decode with Pillow (with its decompression-bomb limit set).
+     Reject anything else.
+  3. Re-encode to JPEG: full size (≤1600 px) and thumbnail (≤400 px), with no metadata kept. Converting,
+     resizing and stripping metadata are done by this code, not by Claude.
+  4. Screen the photo (below), then:
+     - approve → write `photos/<season>/<placeId>/<photoId>.jpg` and `…-thumb.jpg`; item → `approved`,
+       with the caption;
+     - reject → delete; item → `rejected`;
+     - review, or any error → copy to `review/`; item → `review`; send an SNS notice.
+  5. Delete the upload.
+- **Screening (decided: Claude).** One Messages API call per photo, sending the 1024 px version, with model
+  `claude-opus-5-5` (from `SCREENING_MODEL`) at effort `low`. Structured output:
+  `{decision, reasons[], isHolidayDisplay, usable, peopleProminent, caption}`. It answers:
+  - **Is it a holiday light display?** Not a display → reject.
+  - **Is it usable?** Too dark or blurry to show anything → reject.
+  - **Is it safe?** Nudity, violence or hateful content → reject. People (especially children) as the main
+    subject → review.
+  - **Caption:** ≤120 characters, shown under the photo and used as its alt text.
+  - Anything uncertain → review. A refusal that survives Anthropic's server-side fallback, a timeout, or
+    output that fails the schema → review (fail closed).
+  - Expected time: several seconds per photo; measured when built.
+  - Daily cap (`DAILY_SCREENING_CAP`, start at 500): after the cap, photos go to `review` without a call.
+  - `rekognition` (moderation labels only, no caption) and `manual` (everything to review) stay available
+    as fallback modes.
+- **Claude credentials: Workload Identity Federation, no API key.** Per Anthropic's AWS guide, the SDK is
+  given `WorkloadIdentityCredentials` with a token provider that calls STS `GetWebIdentityToken` (audience
+  `https://api.anthropic.com`, regional STS endpoint in us-west-2) on each refresh. The package pins a boto3
+  version that has this call, since the Lambda runtime's bundled boto3 may be older. Setup steps in §9.
+- **Pillow** is packaged as a Lambda layer built from arm64 manylinux wheels
+  (`pip install --platform manylinux2014_aarch64 --only-binary=:all:`).
+
+**Display summary.** A very brief summary of a display (for example "Rooftop reindeer and a lit palm tree"),
+built from its approved photo captions. It is stored on the display item and shown in the card and tooltip
+(§5.4). The exact rule (first caption, or a short Claude summary across captions) is decided when photos are
+built (§15).
+
+### 7.3 `geocode-refresh`
+
+- **Trigger:** EventBridge Scheduler, weekly.
+- **Size:** 256 MB, 300 s timeout, reserved concurrency 1.
+- **Environment:** `TABLE_NAME`, `GOOGLE_SECRET_ID`, `MAX_COORD_AGE_DAYS` (25), `ALERT_TOPIC_ARN`,
+  `LOG_LEVEL`.
+- **Permissions:** `dynamodb:Scan/UpdateItem` on the table; read the Google secret; `sns:Publish`.
+- **Behaviour:**
+  - Looks up by place ID every display whose `geocodedAt` is older than 25 days, and updates `lat`, `lng`
+    and `geocodedAt`.
+  - If Google answers `NOT_FOUND` (a retired place ID), the display is set to `hidden` and the owner is
+    notified.
+  - Logs counts; a failure raises an alarm.
+  - Size: about 300 displays per season means a few hundred calls a month, well under the Geocoding daily cap.
+
+### 7.4 Owner CLI (not a Lambda)
+
+`backend/scripts/moderate.py`, run locally with the `living` profile. It can:
+
+- list reports and photos waiting for review;
+- approve or reject photos;
+- hide, unhide or delete displays, notes and photos;
+- block a client hash.
+
+It is never exposed over HTTP. The launch version only lists reports and hides or unhides (§14).
+
+## 8. Data Storage
+
+- Uploaded images are stored in S3 Standard.
+- Display, note and photo records are stored in DynamoDB.
+
+### 8.1 DynamoDB table `holiday-lights-<stage>`
+
+On-demand capacity, point-in-time recovery on, TTL attribute `expiresAt`, deletion protection on in prod.
+
+| Item | PK | SK | Main attributes |
+|---|---|---|---|
+| Display | `SEASON#<yyyy>` | `DISPLAY#<placeId>` | `lat`, `lng`, `geocodedAt`, `status` (visible/hidden), `noteCount`, `photoCount`, `summary?`, `createdAt`, `clientHash` |
+| Note | `SEASON#<yyyy>` | `DISPLAY#<placeId>#NOTE#<createdAt>#<random>` | `text`, `status`, `createdAt`, `clientHash` |
+| Photo | `SEASON#<yyyy>` | `DISPLAY#<placeId>#PHOTO#<photoId>` | `status` (pending/approved/rejected/review), `fullKey`, `thumbKey`, `caption?`, `screening` {mode, model, decision, reasons}, `createdAt`, `clientHash` |
+| Report | `REPORTS#<yyyy>` | `<createdAt>#<random>` | `placeId`, `target`, `reason`, `details`, `resolved` |
+| Rate counter | `RATE#<clientHash>` | `<action>#<windowStart>` | `count`, `expiresAt` |
+| Block | `BLOCK#<clientHash>` | `BLOCK` | `reason`, `createdAt` |
+| Screening counter | `CAP#screening` | `<yyyy-mm-dd>` | `count`, `expiresAt` |
+
+- A season's whole map is one paginated Query on `PK = SEASON#<yyyy>`; expect a few hundred items per
+  season.
+- Displays are created with a conditional put (`attribute_not_exists`), so two people adding the same place
+  at once can't overwrite each other; the second person's note is added instead.
+- `noteCount` and `photoCount` are updated atomically with `ADD`.
+- Photo IDs are uuid4. Note keys start with the time, so a Query returns them in order.
+- No secondary index is needed at this size; the refresh job scans.
+
+Season rule (in `season.py` and `season.js`, tested with the same cases): use Pacific/Honolulu time; July to
+December belong to that year's season, January to June to the previous year's.
+
+### 8.2 S3
+
+- **Web bucket** `holiday-lights-<stage>-web-<account>`: private, read by CloudFront through OAC, and holds
+  only `frontend/`. `deploy-web` syncs it with `--delete`.
+- **Media bucket** `holiday-lights-<stage>-media-<account>`: kept separate so the web sync can never delete
+  photos. Private, Block Public Access, SSE-S3, a TLS-only bucket policy.
+  - `uploads/`: expires after 1 day.
+  - `review/`: expires after 30 days.
+  - `photos/`: served through CloudFront at `/photos/*`.
+  - CORS: POST from the site's origin (plus `http://localhost:8000` in dev).
+- **Presigned POST conditions:** the exact key, `Content-Type: image/jpeg`, `content-length-range` 1 KB to
+  5 MB, and a 10-minute expiry.
+- **Artifacts bucket** (`holiday-lights-artifacts` stack): Lambda code zips and the Pillow layer.
+
+### 8.3 Google content we may store
+
+From the Geocoding API policies (checked 2026-12-07, https://developers.google.com/maps/documentation/geocoding/policies):
+
+- **Place IDs** may be stored indefinitely, so they are the display key.
+- **Latitude and longitude** may be cached for at most 30 consecutive days, so each display has
+  `geocodedAt` and the weekly refresh renews anything older than 25 days (§7.3).
+- **Other Google content**, such as formatted addresses, is not stored. Addresses are fetched live in the
+  browser when shown; those in `/api/geocode` responses are temporary.
+- Showing the results on a Google map meets Google's attribution requirement.
+
+Re-check the terms before each season.
+
+### 8.4 Retention
+
+- Displays, notes and approved photos are kept, and past seasons can be viewed with `?year=`.
+- Rejected uploads are deleted immediately; review copies after 30 days; rate counters by TTL.
+- Logs: §11.
+
+## 9. Infrastructure & Deployment
+
+- Deployed into us-west-2 (Oregon). Deploys authenticate with the `living` AWS SSO profile
+  (`aws sso login --profile living`). The certificate is in us-east-1, as CloudFront requires.
+- **IaC:** plain CloudFormation and bash scripts, following `ghl/portal/infra`.
+- **Stacks:**
+
+  | Stack | Region | Contents |
+  |---|---|---|
+  | `holiday-lights-artifacts` | us-west-2 | Artifacts bucket for Lambda code and layers |
+  | `holiday-lights-dev` | us-west-2 | Everything in §4, on the default CloudFront domain, with CORS for localhost |
+  | `holiday-lights-prod` | us-west-2 | The same, plus the apex and `www` aliases, the existing certificate, Route 53 A/AAAA alias records and deletion protection |
+
+  There's no certificate stack: prod uses the existing certificate.
+- **Stage values** live in `infra/params/<stage>.json`: domain, certificate ARN, hosted zone ID, alert
+  email, throttles, budget, Anthropic federation IDs. The template and scripts never hard-code them.
+- **Template** `infra/stack.yaml`, with Conditions for prod-only resources:
+  - S3 buckets and policies; OAC;
+  - the CloudFront distribution, with a CloudFront Function (301 from `www` to the apex), a response headers
+    policy, cache policies (30 s for `GET /api/displays*`, none for other `/api/*`, the managed optimized
+    policy for static files) and an origin request policy;
+  - the HTTP API, its routes, stage, throttles and access logs;
+  - three Lambdas with their roles and log groups, and the Pillow layer;
+  - the DynamoDB table, the SNS topic and its email subscription, the Scheduler schedule, alarms and an AWS
+    Budget.
+- **Secrets** (created by hand, never in templates; all four exist):
+  - `holiday-lights/<stage>/google`: `serverKey`, `browserKey`, `mapId`.
+  - `holiday-lights/<stage>/app`: `ipHashSalt`, `originVerify`. CloudFront reads `originVerify` through a
+    CloudFormation dynamic reference.
+- **Claude access** (set up with the photos milestone, M3), Workload Identity Federation, no API key:
+  1. AWS **IAM → Account settings**: turn on **Outbound web identity federation**. This is account-wide,
+     but only roles granted `sts:GetWebIdentityToken` can use it.
+  2. Deploy the stage so the `holiday-lights-<stage>-photo-processor` role exists.
+  3. Claude Console (platform.claude.com) → **Workload identity → Connect workload → AWS**: give the exact
+     role ARN (no `role/*` wildcard) and the `holiday-lights` workspace.
+  4. Put the rule ID, organization ID and service account ID it gives into `infra/params/<stage>.json` and
+     redeploy.
+  - Billing: usage counts against the `holiday-lights` workspace and is paid from the Max plan's monthly API
+    credits. Auto-reload stays off and the workspace has a monthly spend limit, so the most it can spend is
+    the credits on hand.
+- **Scripts** (bash, `set -euo pipefail`, safe to re-run; same shape as `ghl/portal/scripts`):
+  - `scripts/package`: build the code zip and the Pillow layer, upload them to the artifacts bucket, print
+    their keys and versions.
+  - `scripts/deploy-infra <stage>`: `aws cloudformation deploy` with the params file and package keys.
+  - `scripts/deploy-web <stage>`: write `config.js`, `aws s3 sync --delete` with cache headers (HTML, JS
+    and CSS `max-age=300`; fonts and images one day), invalidate CloudFront.
+  - `scripts/deploy <stage>`: package, then infra, then web.
+  - `scripts/dev-config <stage>`: write `frontend/js/config.js` for local work.
+  - `scripts/smoke <stage>`: §13.
+- Deploys are run by hand by the owner; there is no CI deploy. CI can come later, for lint and tests only.
+- **Rough monthly cost** *(estimate, not priced)*:
+  - AWS: Secrets Manager 4 × $0.40, Route 53 zone $0.50, alarms about $1; CloudFront, Lambda, API Gateway,
+    DynamoDB and S3 mostly inside the free tier at this traffic. Total about $3–6 a month. The
+    `estimating-aws-workload-costs` skill can produce a priced estimate.
+  - Google: inside each service's free monthly usage at expected traffic, with daily caps (§10.3).
+  - Claude: about $9–12 per 1,000 photos with Opus 5.5, covered by the $100 monthly API credits.
+
+## 10. Security
+
+### 10.1 No accounts, so abuse controls instead
+
+- A Kauaʻi bounding box on every write (south 21.75, west -160.30, north 22.30, east -159.25, in
+  `shared/settings.json`).
+- The server resolves every location itself from a place ID or text; coordinates from the browser are never
+  stored.
+- Per-client rate limits (§6), keyed on HMAC-SHA256(salt, IP). The salt is rotated each season and raw IPs
+  are not stored.
+- Size and type limits; unknown fields rejected.
+- Photos screened before they appear (§7.2).
+- Reports go to the owner by SNS email; the owner CLI hides, deletes and blocks.
+- If abuse appears, add Cloudflare Turnstile or AWS WAF (rate rules or CAPTCHA) on CloudFront.
+
+### 10.2 Transport, origin and headers
+
+- HTTPS only (HTTP redirects), minimum TLS 1.2 (`TLSv1.2_2021`), HTTP/2 and HTTP/3.
+- The API is reachable only through CloudFront. CloudFront adds `X-Origin-Verify: <secret>`, and the `api`
+  Lambda answers 403 without it, so direct `execute-api` calls are refused. Each decision is logged.
+- CORS: none in prod (same origin); dev allows only `http://localhost:8000`.
+- Response headers policy on static content:
+  - `Strict-Transport-Security: max-age=63072000; includeSubDomains`;
+  - `X-Content-Type-Options: nosniff`;
+  - `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'`;
+  - `Referrer-Policy: strict-origin-when-cross-origin`. The website-restricted Google keys need the
+    referrer, so not `no-referrer`;
+  - `Permissions-Policy: geolocation=(self), camera=(), microphone=()`.
+- CSP, as an allowlist checked against Google's Maps JavaScript CSP guidance in dev:
+
+  ```
+  default-src 'self';
+  script-src 'self' https://maps.googleapis.com https://maps.gstatic.com;
+  style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+  img-src 'self' data: blob: https://*.googleapis.com https://*.gstatic.com https://*.ggpht.com https://*.google.com;
+  connect-src 'self' https://*.googleapis.com https://*.gstatic.com https://<media-bucket>.s3.us-west-2.amazonaws.com;
+  font-src 'self' https://fonts.gstatic.com;
+  worker-src blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+  ```
+
+  Maps JS needs `'unsafe-inline'` styles and loads its own font from Google. No inline scripts.
+
+### 10.3 Google keys (set up and verified 2026-12-07)
+
+| Key | Website restriction | Allowed APIs |
+|---|---|---|
+| `server` | None possible (Lambda has no fixed IP), so it's kept secret | Geocoding API |
+| `browser-prod` | `https://kauaiholidaylights.com/*`, `https://www.kauaiholidaylights.com/*` | Maps JavaScript API, Places API (New) |
+| `browser-dev` | `http://localhost:8000/*`, plus the dev CloudFront domain after the first deploy | Maps JavaScript API, Places API (New) |
+
+- Browser keys are public by design, and a script outside a browser can fake the website check. The real
+  limits are the API list and the daily caps. Test calls confirmed each key is refused outside its list.
+- Daily caps are set on the three APIs (starting points: Geocoding 500; Places (New) autocomplete and place
+  details 2,000 each; Maps JS map loads 2,000), and a Google Cloud budget of $10/month sends alerts.
+- The old app's key, which is in the old repos and zips, must be deleted by the project that owns it.
+
+### 10.4 Secrets and IAM
+
+- Every Google key and app secret is in Secrets Manager (§9). Nothing secret is in the repo, templates,
+  `config.js` source or logs; the browser key appears only in the deployed `config.js`.
+- Claude uses Workload Identity Federation: there is no Anthropic API key anywhere, and the federation rule
+  matches only the exact photo-processor role ARN.
+- One role per function, with the actions and resources in §7; no wildcards except object prefixes.
+- Buckets private; CloudFront reads them through OAC; Block Public Access on.
+
+### 10.5 Content and privacy
+
+- Notes are shown with `textContent`; no HTML is accepted anywhere.
+- Photos are re-encoded in the browser and again on the server, which strips EXIF and GPS data and defeats
+  files that are two formats at once. Pillow's decompression-bomb limit is on.
+- Home addresses: most displays are private homes, often added by someone else. The info panel explains
+  this, and "This is my home — please remove it" is a report reason that the owner acts on promptly.
+- The privacy note lists what is collected (locations, notes, photos, hashed IPs for rate limits) and the
+  third parties involved (Google Maps; Anthropic for photo screening).
+- Dependencies pinned: exact versions in Python; no third-party JS except Google Maps; anything vendored is
+  pinned with SRI.
+
+## 11. Logging & Observability
+
+Follows the global API-logging rule for every handler: the HTTP routes, the S3-triggered processor and the
+scheduled job.
+
+- Python `logging` only, with lazy `%s` formatting and `logger.exception(...)` in `except` blocks; Lambda
+  JSON log format. One helper in `obs.py` does the entry and exit logging, so a handler can't skip it.
+- **Correlation ID:** taken from `X-Correlation-Id` (validated) or generated; included in every log line,
+  the response header and error bodies. The processor uses `photo:<photoId>`; the refresh job uses a
+  generated run ID.
+- **Entry log:** correlation ID, route or operation, season, place ID or photo ID, client hash.
+- **Exit log:** status, `duration_ms`, correlation ID.
+- **Error responses:** logged at ERROR with the response body (which never holds secrets), the stack trace
+  and the correlation ID.
+- **Key operations**, each on its own line:
+  - Google calls: API, status, `latency_ms`; any URL logged has `key=` removed.
+  - Screening calls: mode, model, decision, latency, input and output tokens.
+  - DynamoDB writes: operation and item key (not the item).
+  - S3: presign (photo ID, key), copy and delete (key).
+  - State changes: photo `pending → approved | rejected | review`; display `visible → hidden`.
+  - Authorization: origin check allowed or denied; rate limit allowed or denied with counts; blocked client.
+  - SNS publishes: topic and message ID.
+- **Never logged:** API keys, secret values, identity tokens, raw IPs, request bodies, image bytes. Notes are
+  logged by length only.
+- **Retention:** HTTP API access logs (JSON: requestId, IP, routeKey, status, latency, integrationError)
+  30 days, because they contain raw IPs; Lambda logs 90 days.
+- **Metrics** (CloudWatch embedded metric format): `DisplaysCreated`, `NotesCreated`, `PhotosUploaded`,
+  `PhotosApproved`, `PhotosRejected`, `PhotosReview`, `RateLimited`, `GoogleErrors`, `ScreeningErrors`,
+  `CoordsRefreshed`.
+- **Alarms** (SNS email):
+  - `api` errors ≥3 in 5 minutes (at launch);
+  - API 5xx ≥5 in 5 minutes;
+  - any processor or refresh-job error;
+  - any Lambda throttle;
+  - `GoogleErrors` ≥5 in 15 minutes;
+  - `ScreeningErrors` ≥3 in an hour.
+
+  Plus an AWS Budget of $10/month with alerts at 50%, 90% and 100%.
+- **Frontend:** a `log.js` wrapper (no bare `console.log`). Errors are shown with their correlation ID. No
+  client telemetry at first.
+
+## 12. Code Standards
+
+These come from the owner's global rules (`~/.claude/AGENTS.md`) and the `review-bps` review checklist.
+Every change is reviewed against them before it is merged. The project `AGENTS.md` points here.
+
+### 12.1 All code
+
+- **One job per module** (layouts in §5.7 and §7.1). Handlers are thin entry points. No importing another
+  module's private helpers; no import cycles; types, errors and helpers live in the module they belong to.
+- **No magic values.** Every limit, timeout, regex, key prefix, resource name, domain and ARN is a named
+  constant or configuration.
+  - Values shared by backend and frontend (region, limits, season rule) live once, in
+    `shared/settings.json`. The backend packages it and the scripts write it into `config.js`, so there are
+    no copies to drift apart.
+  - Stage values live in `infra/params/<stage>.json`.
+- **Use what exists before writing it:** `urllib.parse`, `URL` and `URLSearchParams` for URLs; SDK retries
+  or `urllib3.Retry` for retries; `zoneinfo` and `Intl` for dates.
+- **Block bodies always:** every `if`, `else` and loop body on its own lines; braces always in JavaScript.
+- **Validate untrusted input at the boundary** before using it: API events, S3 events, and responses from
+  Google and Claude.
+- Comments explain why, not what. No dead code.
+
+### 12.2 Python
+
+- NumPy-style docstrings on every public function, method and class: summary, `Parameters`,
+  `Returns`/`Yields`, `Raises`, and `Examples` where usage isn't obvious. Private functions get a one-line
+  summary. No Google style.
+- Type hints on every public API, matching runtime behaviour; no `Any` as an escape hatch; clean under
+  `mypy --strict`.
+- `logging` only (no `print`), lazy formatting, `logger.exception(...)` in `except` blocks.
+- No bare `except:`. `except Exception` only at the handler boundary, where it's logged and mapped to a 500;
+  specific exceptions everywhere else.
+- No mutable default arguments; file and network handles in `with`; frozen dataclasses for settings and for
+  records whose invariants matter.
+- AWS and HTTP clients created once at module load, never per request.
+- Exact version pins in `requirements.txt`; nothing installed from a URL.
+- Ruff configured to enforce the above: `D` (pydocstyle, numpy convention), `T20` (print), `BLE` (blind
+  except), `B006` (mutable defaults), `G004` (f-strings in logging), `E701`/`E702` (one-line bodies),
+  `ANN` (annotations).
+
+### 12.3 JavaScript (frontend)
+
+- ES modules; `const` and `let`; `===`.
+- JSDoc types on exported functions, type-checked with `tsc --noEmit --allowJs --checkJs`. This is dev
+  tooling only and produces no build output. No `any`, no `@ts-ignore`.
+- Every promise awaited or explicitly handled; no async callbacks in `forEach`; `fetch` always with a
+  timeout (`AbortSignal.timeout`).
+- No `innerHTML` with dynamic data; the DOM is built through `dom.js`.
+- No `console.log`; use `log.js`.
+- ESLint with `curly: all`, `eqeqeq`, `no-console` and `no-implicit-globals`.
+
+### 12.4 Infrastructure and scripts
+
+- `cfn-lint` clean. Least-privilege IAM (§10.4). No hard-coded account IDs or ARNs in the template; use
+  `AWS::AccountId` and parameters.
+- Bash: `set -euo pipefail`, `shellcheck` clean, safe to re-run.
+
+## 13. Testing
+
+**Backend unit tests** (pytest; moto for DynamoDB, S3, Secrets Manager and SNS; Google and Claude clients
+replaced by fakes passed in at the boundary; an injected clock; no real network and no sleeps):
+
+- Validation and text normalisation.
+- Season rule: 31 Dec, 1 Jan, 30 Jun and 1 Jul in Hawaiʻi time.
+- Bounding box and nearby-distance threshold.
+- Geocode route:
+  - place ID;
+  - text: full match, partial match, several matches, no match, outside Kauaʻi;
+  - coordinates inside and outside the box (outside makes no Google call).
+- Adding a display: new place; existing place (note added); two adds at once (conditional put);
+  rate-limited; blocked client.
+- Origin check: a missing or wrong header gives 403 and is logged.
+- Presign: the policy conditions (key, type, size range, expiry).
+- Processor:
+  - EXIF and GPS removed (fixture photo with GPS data);
+  - non-JPEG and oversize files rejected;
+  - a duplicate event changes nothing;
+  - each screening decision leads to the right state;
+  - a refusal, timeout or invalid output → review;
+  - over the daily cap → review;
+  - Claude credentials come from the STS token provider, and start-up fails loudly if `ANTHROPIC_API_KEY`
+    is set.
+- Refresh job: stale displays refreshed, fresh ones untouched, `NOT_FOUND` → hidden.
+- Logging:
+  - entry and exit lines pair up with the correlation ID and `duration_ms`;
+  - error paths log the body and traceback at ERROR;
+  - secrets never appear in captured logs (tested with sentinel key values).
+- Every new branch gets a failure-path test. Tests check behaviour (responses, stored items, logs), not
+  internals.
+
+**Frontend unit tests** (`node --test`) for the pure modules:
+
+- the season rule, using the same cases as Python from a shared fixture file;
+- validation against the limits;
+- resize dimension maths;
+- building directions URLs;
+- escaping in `dom.js`.
+
+**Static checks:** ruff, mypy, `tsc` checkJs, ESLint, cfn-lint, shellcheck.
+
+**Smoke tests** (`scripts/smoke <stage>`, after each deploy):
+
+- `GET /api/health` and `GET /api/displays`;
+- geocode a known Kauaʻi address, and an Oʻahu address (expect 422);
+- a direct `execute-api` call (expect 403);
+- security headers present on `/`;
+- `www` → apex 301 (prod only).
+
+Tests that write data run in dev only and clean up with the CLI.
+
+**Manual checks** on iPhone Safari and Android Chrome:
+
+- map, suggestions, the location permission prompt, the add flow, a photo from the camera, the card and
+  panel;
+- Lighthouse mobile, aiming for 90+ on performance and accessibility.
+
+## 14. Milestones
+
+- **M0 — Accounts and setup** (done 2026-12-07 except the unticked items)
+  - [x] Old S3 buckets, CloudFront distribution and DNS records removed
+  - [x] Google Cloud project; Maps JavaScript API, Places API (New) and Geocoding API enabled
+  - [x] Map ID (JavaScript, vector, tilt and rotation off)
+  - [x] Three keys with website and API restrictions, confirmed by test calls
+  - [x] Daily caps on the three APIs; $10 Google Cloud budget alert
+  - [x] Secrets `holiday-lights/<stage>/google` and `holiday-lights/<stage>/app`, dev and prod
+  - [x] Claude Console organization linked to the Max plan ($100/month API credits); workspace
+    `holiday-lights`
+  - [x] Git repository; `frontend/js/config.js` gitignored; project `AGENTS.md`
+  - [ ] Monthly spend limit on the `holiday-lights` workspace (for example $10–20)
+  - [ ] Night style created and attached to the Map ID
+  - [ ] Old app's Maps key deleted by the project that owns it
+- **M1 — Launch** (as soon as possible; target within 24 hours of 2026-12-07):
+  - stacks: `holiday-lights-artifacts`, `holiday-lights-dev`, then `holiday-lights-prod` with the apex and
+    `www`: buckets, CloudFront with security headers and CSP, HTTP API, the `api` Lambda, table, SNS alerts,
+    logging, the `api` error alarm and the AWS Budget;
+  - routes: health, list displays, display details, geocode, add display, add note, report;
+  - frontend: map (night style, markers, refresh), card and panel (§5.4), the add flow (typed address with
+    suggestions and matching, or current location), info panel (intro, donate, credit, season picker),
+    toasts;
+  - safety: origin check, rate limits, Kauaʻi box, validation, `textContent` rendering, reports by email,
+    a minimal CLI (list reports, hide and unhide);
+  - scripts: `package`, `deploy-infra`, `deploy-web`, `deploy`, `dev-config`, `smoke`;
+  - tooling and tests: ruff, mypy, `tsc` checkJs, ESLint, cfn-lint, shellcheck; unit tests for the core
+    paths;
+  - checks: smoke tests on dev, then prod; a quick check on a phone.
+- **M2 — Right after launch:**
+  - the geocode-refresh job. **Deadline:** it must be running within 25 days of the first prod entry, which
+    is 2027-01-01 if launch is 2026-12-08;
+  - the remaining alarms and metrics, the nearby-duplicate check, the block list and the full CLI;
+  - the remaining unit tests; Lighthouse and accessibility checks.
+- **M3 — Photos:**
+  - presign route and the media bucket rules;
+  - the Pillow layer and the processor;
+  - Claude screening via Workload Identity (setup steps in §9);
+  - photos in the panel; the review flow in the CLI; the display summary.
+- **M4 — Optional:**
+  - a list view and marker clustering;
+  - Turnstile or WAF if there's abuse;
+  - CI for lint and tests.
+
+## 15. Open Questions & Decisions
+
+### Decided
+
+| Topic | Decision |
+|---|---|
+| Region | Kauaʻi, with the original centre and zoom; new entries limited to a Kauaʻi box |
+| Old data | Not migrated |
+| Donation | Kauaʻi Independent Food Bank, https://www.kauaifoodbank.org/ |
+| Credit | 360 Balanced Living, https://360balancedliving.com |
+| Intro text | The original, edited and signed "360 Balanced Living" (§5.2); no social links |
+| Keys and secrets | Google keys and app secrets in Secrets Manager |
+| Claude access | Workload Identity Federation from the photo-processor role; no Anthropic API key |
+| Claude billing | The Max plan's $100/month API credits; auto-reload off; workspace spend limit |
+| Photo screening | Claude Opus 5.5 at effort `low`: display check, usability, safety and caption in one asynchronous call (§7.2) |
+| Lambda runtime | Python 3.13 on arm64 |
+| API Gateway | HTTP API |
+| Static hosting | S3 + CloudFront, one distribution for page, photos and API |
+| Frontend | Plain HTML, CSS and ES modules; no React, no Bootstrap |
+| Data store | DynamoDB single table + S3 |
+| IaC | Plain CloudFormation + bash scripts, as in `ghl/portal` |
+| Authentication for writes | None (open app); abuse controls in §10.1 |
+| Dev domain | Default CloudFront domain (the certificate covers only the apex and `www`) |
+| Google content | Place IDs kept; coordinates refreshed within 30 days; addresses not stored |
+| Season | July–June in Hawaiʻi time |
+| Season window for adds | None |
+| Notes | Published immediately; reports remove them |
+| Past seasons | Kept and viewable |
+| Bot protection | Rate limits only; Turnstile or WAF only if abuse appears |
+| Map style | Night style on the Map ID |
+| Detail view | Card and panel on phones, tooltip and side panel on desktop (§5.4) |
+| Launch | As soon as possible, without photos (M1); photos follow (M3) |
+
+### Open
+
+1. **Display summary rule:** the first approved caption, or a short Claude summary across a display's
+   captions (and possibly notes)? Decided when photos are built (M3).
