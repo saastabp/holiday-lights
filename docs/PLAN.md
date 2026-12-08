@@ -867,11 +867,17 @@ Tests that write data run in dev only and clean up with the CLI.
   - [x] Git repository; `frontend/js/config.js` gitignored; project `AGENTS.md`
   - [x] Monthly spend limit on the `holiday-lights` workspace
   - [x] Night style `holiday-lights-dark` attached to the Map ID's Dark slot
-- **M1 — Launch** (as soon as possible; target within 24 hours of 2026-12-07). *Status 2026-12-08: built
-  and passing `scripts/check` (commit `db64a8c`). Dev is deployed and `scripts/smoke dev` passed; the dev
-  CloudFront domain is on the dev browser key, and the site works on desktop and on a phone. Prod deploy
-  next. Still to do: activate the `Project` and `Stage` cost allocation tags within about 24 hours of the
-  first deploy, and set reserved concurrency once the Lambda quota increase is approved (§7.1).*
+- **M1 — Launch** (as soon as possible; target within 24 hours of 2026-12-07). *Status 2026-12-08: launched.
+  Built and passing `scripts/check` (commit `db64a8c`).*
+  - *Dev: deployed, `scripts/smoke dev` passed, the dev CloudFront domain is on the dev browser key, and the
+    site works on desktop and on a phone.*
+  - *Prod: deployed, `scripts/smoke prod` passed, and the map loads at `kauaiholidaylights.com`. The
+    moderation path was checked end to end: add a display, report it, receive the email, hide it with
+    `scripts/moderate`, and see it leave the map within a minute.*
+  - *That test display (hidden) is the first prod entry, so the geocode-refresh job (M2) must be running by
+    2027-01-01.*
+  - *Still to do: activate the `Project` and `Stage` cost allocation tags (within about 24 hours of the first
+    deploy), and set reserved concurrency once the Lambda quota increase is approved (§7.1).*
   - stacks: `holiday-lights-artifacts`, `holiday-lights-dev`, then `holiday-lights-prod` with the apex and
     `www`: buckets, CloudFront with security headers and CSP, HTTP API, the `api` Lambda, table, SNS alerts,
     logging, the `api` error alarm and the AWS Budget;
