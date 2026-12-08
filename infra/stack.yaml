@@ -1,0 +1,707 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  holiday-lights-<stage>: Kauaʻi Holiday Lights. One CloudFront distribution serves the static site (S3,
+  OAC) and the API (/api/* -> HTTP API -> the api Lambda, guarded by an X-Origin-Verify header), with a
+  DynamoDB table, SNS alerts, alarms and, in prod, the apex and www domains and a cost budget.
+  See docs/PLAN.md sections 4, 6, 7, 9 and 10.
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, prod]
+  # The next three are empty for dev, which uses the default CloudFront domain. No defaults: the deploy
+  # script always passes every parameter from infra/params/<stage>.json.
+  DomainName:
+    Type: String
+    Description: Apex domain (prod only).
+  CertificateArn:
+    Type: String
+    Description: ACM certificate in us-east-1 covering the apex and www (prod only).
+  HostedZoneId:
+    Type: String
+    Description: Route 53 hosted zone of DomainName (prod only).
+  AlertEmail:
+    Type: String
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    Description: Receives alarms, reports and budget alerts (confirm the SNS subscription email).
+  GoogleSecretId:
+    Type: String
+    Description: Secrets Manager name holding serverKey, browserKey and mapId.
+  AppSecretId:
+    Type: String
+    Description: Secrets Manager name holding ipHashSalt and originVerify.
+  ArtifactsBucket:
+    Type: String
+  CodeKey:
+    Type: String
+  CodeVersion:
+    Type: String
+    Description: S3 object version of CodeKey; a new version makes CloudFormation update the functions.
+  AppVersion:
+    Type: String
+    Description: Git revision of the deployed code, reported by GET /api/health.
+  LogLevel:
+    Type: String
+    AllowedValues: [DEBUG, INFO, WARN, ERROR]
+    Default: INFO
+  ApiReservedConcurrency:
+    Type: Number
+    MinValue: 0
+    Description: >-
+      Caps concurrent api Lambdas, and so the cost of a flood. 0 reserves nothing (the property is left
+      out, since a reservation of 0 would block every call); use 0 while the account's concurrency limit is
+      too low to reserve any (Lambda always keeps 10 unreserved).
+  StageThrottleRate:
+    Type: Number
+  StageThrottleBurst:
+    Type: Number
+  PostThrottleRate:
+    Type: Number
+  PostThrottleBurst:
+    Type: Number
+  RateLimits:
+    Type: String
+    Description: JSON object of hourly per-client limits, e.g. {"geocode":30,"displays":10,"notes":20,"reports":10}.
+  CorsOrigins:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Extra origins allowed to call the API (dev only, for http://localhost:8000).
+  BudgetMonthlyUsd:
+    Type: String
+    Default: '0'
+    Description: Monthly cost budget for resources tagged Project=holiday-lights; 0 creates no budget.
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref DomainName, '']]
+  HasCors: !Not [!Equals [!Join ['', !Ref CorsOrigins], '']]
+  HasBudget: !Not [!Equals [!Ref BudgetMonthlyUsd, '0']]
+  HasReservedConcurrency: !Not [!Equals [!Ref ApiReservedConcurrency, '0']]
+  IsProd: !Equals [!Ref Stage, prod]
+
+Mappings:
+  Fixed:
+    CloudFront:
+      # Route 53 alias hosted zone for every CloudFront distribution (a global constant).
+      AliasHostedZoneId: Z2FDTNDATAQYW2
+      # AWS managed cache policies.
+      CachingOptimized: 658327ea-f89d-4fab-a63d-7e88639e58f6
+      CachingDisabled: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+
+Resources:
+  # ---------------------------------------------------------------- static site
+
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ${AWS::StackName}-web-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: CloudFrontRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${WebBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt WebBucket.Arn
+              - !Sub ${WebBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${AWS::StackName}-oac
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # CSP follows Google's Maps JavaScript API allowlist guidance (it needs 'unsafe-eval', blob: and
+  # inline styles); there are no inline scripts, so script-src has no 'unsafe-inline'.
+  SecurityHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub ${AWS::StackName}-security-headers
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: >-
+              default-src 'self';
+              script-src 'self' 'unsafe-eval' blob: https://*.googleapis.com https://*.gstatic.com *.google.com https://*.ggpht.com *.googleusercontent.com;
+              style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+              img-src 'self' data: blob: https://*.googleapis.com https://*.gstatic.com *.google.com *.googleusercontent.com https://*.ggpht.com;
+              connect-src 'self' data: blob: https://*.googleapis.com *.google.com https://*.gstatic.com;
+              font-src 'self' https://fonts.gstatic.com;
+              frame-src *.google.com;
+              worker-src blob:;
+              object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+          ContentTypeOptions:
+            Override: true
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+          ReferrerPolicy:
+            # The website-restricted Google browser key needs the referrer.
+            ReferrerPolicy: strict-origin-when-cross-origin
+            Override: true
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 63072000
+            IncludeSubdomains: true
+            Preload: false
+            Override: true
+        CustomHeadersConfig:
+          Items:
+            - Header: Permissions-Policy
+              Value: 'geolocation=(self), camera=(), microphone=()'
+              Override: true
+
+  WwwRedirectFunction:
+    Type: AWS::CloudFront::Function
+    Condition: HasDomain
+    Properties:
+      Name: !Sub ${AWS::StackName}-www-redirect
+      AutoPublish: true
+      FunctionConfig:
+        Comment: 301 from www to the apex, keeping the path and query
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        function handler(event) {
+          var request = event.request;
+          var host = request.headers.host ? request.headers.host.value : '';
+          if (host.indexOf('www.') !== 0) {
+            return request;
+          }
+          var parts = [];
+          var query = request.querystring;
+          for (var key in query) {
+            var entry = query[key];
+            var values = entry.multiValue ? entry.multiValue : [entry];
+            for (var i = 0; i < values.length; i++) {
+              parts.push(key + '=' + values[i].value);
+            }
+          }
+          var location = 'https://${DomainName}' + request.uri + (parts.length ? '?' + parts.join('&') : '');
+          return {
+            statusCode: 301,
+            statusDescription: 'Moved Permanently',
+            headers: { location: { value: location } }
+          };
+        }
+
+  # ---------------------------------------------------------------- CloudFront
+
+  # Forwards what the API needs and nothing else. CloudFront-Viewer-Address carries the client IP for rate
+  # limits; Host is not forwarded (API Gateway routes on its own host name).
+  ApiOriginRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub ${AWS::StackName}-api
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers:
+            - CloudFront-Viewer-Address
+            - Content-Type
+            - X-Correlation-Id
+            - Origin
+            - Access-Control-Request-Method
+            - Access-Control-Request-Headers
+        QueryStringsConfig:
+          QueryStringBehavior: all
+        CookiesConfig:
+          CookieBehavior: none
+
+  # The display list is cached for as long as the API's Cache-Control says (30 s), capped here.
+  # Origin is in the key so a CORS response for localhost (dev) is never served to the site itself.
+  ApiListCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub ${AWS::StackName}-api-list
+        MinTTL: 0
+        DefaultTTL: 0
+        MaxTTL: 60
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: true
+          EnableAcceptEncodingBrotli: true
+          HeadersConfig:
+            HeaderBehavior: whitelist
+            Headers: [Origin]
+          QueryStringsConfig:
+            QueryStringBehavior: whitelist
+            QueryStrings: [year]
+          CookiesConfig:
+            CookieBehavior: none
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub Kauai Holiday Lights (${Stage})
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_100
+        DefaultRootObject: index.html
+        Aliases: !If
+          - HasDomain
+          - [!Ref DomainName, !Sub 'www.${DomainName}']
+          - !Ref AWS::NoValue
+        ViewerCertificate: !If
+          - HasDomain
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - Id: api
+            DomainName: !Sub ${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+            OriginCustomHeaders:
+              - HeaderName: X-Origin-Verify
+                HeaderValue: !Sub '{{resolve:secretsmanager:${AppSecretId}:SecretString:originVerify}}'
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: !FindInMap [Fixed, CloudFront, CachingOptimized]
+          ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
+          FunctionAssociations: !If
+            - HasDomain
+            - - EventType: viewer-request
+                FunctionARN: !GetAtt WwwRedirectFunction.FunctionARN
+            - !Ref AWS::NoValue
+        CacheBehaviors:
+          - PathPattern: /api/displays
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachedMethods: [GET, HEAD]
+            Compress: true
+            CachePolicyId: !Ref ApiListCachePolicy
+            OriginRequestPolicyId: !Ref ApiOriginRequestPolicy
+            ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
+          - PathPattern: /api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            Compress: true
+            CachePolicyId: !FindInMap [Fixed, CloudFront, CachingDisabled]
+            OriginRequestPolicyId: !Ref ApiOriginRequestPolicy
+            ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
+
+  ApexIpv4Record:
+    Type: AWS::Route53::RecordSet
+    Condition: HasDomain
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: !FindInMap [Fixed, CloudFront, AliasHostedZoneId]
+
+  ApexIpv6Record:
+    Type: AWS::Route53::RecordSet
+    Condition: HasDomain
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: AAAA
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: !FindInMap [Fixed, CloudFront, AliasHostedZoneId]
+
+  WwwIpv4Record:
+    Type: AWS::Route53::RecordSet
+    Condition: HasDomain
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Sub www.${DomainName}
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: !FindInMap [Fixed, CloudFront, AliasHostedZoneId]
+
+  WwwIpv6Record:
+    Type: AWS::Route53::RecordSet
+    Condition: HasDomain
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Sub www.${DomainName}
+      Type: AAAA
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: !FindInMap [Fixed, CloudFront, AliasHostedZoneId]
+
+  # ---------------------------------------------------------------- data and alerts
+
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref AWS::StackName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      DeletionProtectionEnabled: !If [IsProd, true, false]
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${AWS::StackName}-alerts
+      DisplayName: Holiday Lights
+
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # ---------------------------------------------------------------- api Lambda
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-api
+      RetentionInDays: 90
+
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AWS::StackName}-api
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: api
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ApiLogGroup.Arn
+              - Sid: Table
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !GetAtt Table.Arn
+              - Sid: Secrets
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GoogleSecretId}-*
+                  - !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AppSecretId}-*
+              - Sid: Alerts
+                Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlertTopic
+
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-api
+      Description: Kauai Holiday Lights HTTP API
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: holiday_lights.handlers.api.handler
+      MemorySize: 256
+      Timeout: 10
+      ReservedConcurrentExecutions: !If [HasReservedConcurrency, !Ref ApiReservedConcurrency, !Ref AWS::NoValue]
+      Role: !GetAtt ApiRole.Arn
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref CodeKey
+        S3ObjectVersion: !Ref CodeVersion
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref ApiLogGroup
+        ApplicationLogLevel: !Ref LogLevel
+        SystemLogLevel: WARN
+      Environment:
+        Variables:
+          STAGE: !Ref Stage
+          APP_VERSION: !Ref AppVersion
+          TABLE_NAME: !Ref Table
+          GOOGLE_SECRET_ID: !Ref GoogleSecretId
+          APP_SECRET_ID: !Ref AppSecretId
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          RATE_LIMITS: !Ref RateLimits
+          LOG_LEVEL: !Ref LogLevel
+
+  # ---------------------------------------------------------------- HTTP API
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-api
+      ProtocolType: HTTP
+      CorsConfiguration: !If
+        - HasCors
+        - AllowOrigins: !Ref CorsOrigins
+          AllowMethods: [GET, POST]
+          AllowHeaders: [content-type, x-correlation-id]
+          ExposeHeaders: [x-correlation-id, retry-after]
+          MaxAge: 600
+        - !Ref AWS::NoValue
+
+  HttpApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ApiFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  RouteHealth:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/health
+      Target: !Sub integrations/${HttpApiIntegration}
+
+  RouteListDisplays:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/displays
+      Target: !Sub integrations/${HttpApiIntegration}
+
+  RouteGetDisplay:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/displays/{placeId}
+      Target: !Sub integrations/${HttpApiIntegration}
+
+  RouteGeocode:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/geocode
+      Target: !Sub integrations/${HttpApiIntegration}
+
+  RouteAddDisplay:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/displays
+      Target: !Sub integrations/${HttpApiIntegration}
+
+  RouteAddNote:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/displays/{placeId}/notes
+      Target: !Sub integrations/${HttpApiIntegration}
+
+  RouteReport:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/reports
+      Target: !Sub integrations/${HttpApiIntegration}
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/apigateway/${AWS::StackName}-api
+      # Access logs hold source IPs, so they are kept for a shorter time than function logs.
+      RetentionInDays: 30
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    # RouteSettings keys must name routes that already exist.
+    DependsOn: [RouteGeocode, RouteAddDisplay, RouteAddNote, RouteReport]
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingRateLimit: !Ref StageThrottleRate
+        ThrottlingBurstLimit: !Ref StageThrottleBurst
+      RouteSettings:
+        POST /api/geocode:
+          ThrottlingRateLimit: !Ref PostThrottleRate
+          ThrottlingBurstLimit: !Ref PostThrottleBurst
+        POST /api/displays:
+          ThrottlingRateLimit: !Ref PostThrottleRate
+          ThrottlingBurstLimit: !Ref PostThrottleBurst
+        POST /api/displays/{placeId}/notes:
+          ThrottlingRateLimit: !Ref PostThrottleRate
+          ThrottlingBurstLimit: !Ref PostThrottleBurst
+        POST /api/reports:
+          ThrottlingRateLimit: !Ref PostThrottleRate
+          ThrottlingBurstLimit: !Ref PostThrottleBurst
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: >-
+          {"requestId":"$context.requestId","ip":"$context.identity.sourceIp","routeKey":"$context.routeKey",
+          "status":"$context.status","latencyMs":"$context.responseLatency",
+          "integrationError":"$context.integrationErrorMessage","time":"$context.requestTime"}
+
+  # ---------------------------------------------------------------- alarms and budget
+
+  ApiFunctionErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-api-function-errors
+      AlarmDescription: The api Lambda crashed or timed out (handled errors are counted by the 5xx alarm).
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-api-5xx
+      AlarmDescription: The API returned 3 or more 5xx responses in 5 minutes.
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions:
+        - Name: ApiId
+          Value: !Ref HttpApi
+        - Name: Stage
+          Value: $default
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  # Needs the Project cost allocation tag activated once in the Billing console.
+  Budget:
+    Type: AWS::Budgets::Budget
+    Condition: HasBudget
+    Properties:
+      Budget:
+        BudgetName: !Sub ${AWS::StackName}-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref BudgetMonthlyUsd
+          Unit: USD
+        CostFilters:
+          TagKeyValue:
+            - user:Project$holiday-lights
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 90
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  SiteUrl:
+    Description: Where the site is served.
+    Value: !If
+      - HasDomain
+      - !Sub https://${DomainName}
+      - !Sub https://${Distribution.DomainName}
+  DistributionId:
+    Description: CloudFront distribution ID (for invalidations).
+    Value: !Ref Distribution
+  DistributionDomain:
+    Description: Default CloudFront domain; dev's site and API live here.
+    Value: !GetAtt Distribution.DomainName
+  WebBucketName:
+    Description: Bucket that holds frontend/.
+    Value: !Ref WebBucket
+  TableName:
+    Description: DynamoDB table (used by scripts/moderate).
+    Value: !Ref Table
+  AlertTopicArn:
+    Description: SNS topic for alarms and reports.
+    Value: !Ref AlertTopic
+  ApiDirectUrl:
+    Description: The execute-api URL; requests to it directly are refused (403). Used by scripts/smoke.
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com

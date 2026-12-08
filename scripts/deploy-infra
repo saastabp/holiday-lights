@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Deploy the holiday-lights-<stage> stack with the values in infra/params/<stage>.json.
+# Safe to re-run: an unchanged template and parameters make no changes.
+#
+# Usage: scripts/deploy-infra <dev|prod> <code-key> <code-version>   (the two words scripts/package prints)
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib.sh
+source scripts/lib.sh
+
+STAGE="${1:-}"
+require_stage "$STAGE"
+CODE_KEY_ARG="${2:?Usage: $0 <stage> <code-key> <code-version> (run scripts/package first)}"
+CODE_VERSION="${3:?Usage: $0 <stage> <code-key> <code-version> (run scripts/package first)}"
+
+PARAMS="infra/params/${STAGE}.json"
+REGION="$(param "$STAGE" awsRegion)"
+STACK="$(param "$STAGE" stackName)"
+ALERT_EMAIL="$(jq -r '.alertEmail // ""' "$PARAMS")"
+[ -n "$ALERT_EMAIL" ] || die "Set alertEmail in ${PARAMS} first (it receives alarms, reports and budget alerts)"
+
+ARTIFACTS_BUCKET="$(stack_output "$REGION" "$ARTIFACTS_STACK" BucketName)"
+APP_VERSION="$(git rev-parse --short HEAD)"
+if [ -n "$(git status --porcelain)" ]; then
+  APP_VERSION="${APP_VERSION}-dirty"
+fi
+
+echo "==> Deploying ${STACK} in ${REGION} (code ${CODE_KEY_ARG} @ ${CODE_VERSION}, app ${APP_VERSION}) ..."
+aws cloudformation deploy \
+  --region "$REGION" \
+  --stack-name "$STACK" \
+  --template-file infra/stack.yaml \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --tags "Project=${PROJECT_TAG}" "Stage=${STAGE}" \
+  --no-fail-on-empty-changeset \
+  --parameter-overrides \
+    "Stage=${STAGE}" \
+    "DomainName=$(jq -r '.domainName' "$PARAMS")" \
+    "CertificateArn=$(jq -r '.certificateArn' "$PARAMS")" \
+    "HostedZoneId=$(jq -r '.hostedZoneId' "$PARAMS")" \
+    "AlertEmail=${ALERT_EMAIL}" \
+    "GoogleSecretId=$(param "$STAGE" googleSecretId)" \
+    "AppSecretId=$(param "$STAGE" appSecretId)" \
+    "ArtifactsBucket=${ARTIFACTS_BUCKET}" \
+    "CodeKey=${CODE_KEY_ARG}" \
+    "CodeVersion=${CODE_VERSION}" \
+    "AppVersion=${APP_VERSION}" \
+    "LogLevel=$(param "$STAGE" logLevel)" \
+    "ApiReservedConcurrency=$(param "$STAGE" apiReservedConcurrency)" \
+    "StageThrottleRate=$(jq -er '.stageThrottle.rate' "$PARAMS")" \
+    "StageThrottleBurst=$(jq -er '.stageThrottle.burst' "$PARAMS")" \
+    "PostThrottleRate=$(jq -er '.postThrottle.rate' "$PARAMS")" \
+    "PostThrottleBurst=$(jq -er '.postThrottle.burst' "$PARAMS")" \
+    "RateLimits=$(jq -ce '.rateLimitsPerHour' "$PARAMS")" \
+    "CorsOrigins=$(jq -r '.corsOrigins | join(",")' "$PARAMS")" \
+    "BudgetMonthlyUsd=$(param "$STAGE" monthlyBudgetUsd)"
+
+echo "==> Outputs:"
+aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
+  --query 'Stacks[0].Outputs' --output table

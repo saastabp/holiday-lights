@@ -1,0 +1,56 @@
+[project]
+name = "holiday-lights-backend"
+version = "0.1.0"
+description = "Lambda functions for Kauaʻi Holiday Lights"
+requires-python = ">=3.13"
+
+[tool.ruff]
+target-version = "py313"
+line-length = 110
+src = ["."]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",   # pycodestyle, pyflakes (E701/E702: one statement per line)
+    "I",             # import order
+    "D",             # docstrings (numpy convention below)
+    "ANN",           # type annotations
+    "B",             # bugbear, including B006 mutable defaults
+    "BLE",           # blind except
+    "T20",           # print
+    "G",             # logging format (G004: no f-strings in log calls)
+    "S",             # security
+    "UP",            # pyupgrade
+    "SIM",           # simplifications
+    "RET",           # return consistency
+    "PT",            # pytest style
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+# Tests: docstrings, annotations and asserts are not required.
+"tests/**" = ["D", "ANN", "S101", "S105", "S106"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+files = ["holiday_lights", "scripts", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["moto", "moto.*"]
+ignore_missing_imports = true
+
+# Tests are type-checked, but test functions and fixtures need not be annotated.
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
+[tool.pytest.ini_options]
+# Doctests in the package run with the unit tests, so docstring examples stay true.
+testpaths = ["tests", "holiday_lights"]
+# Entry points build AWS clients at import, so they are tested from tests/, not collected for doctests.
+addopts = "-q --strict-markers --doctest-modules --ignore=holiday_lights/handlers"
+filterwarnings = ["error"]

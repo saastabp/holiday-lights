@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Build the Lambda code zip (Python 3.13, arm64) and upload it to the artifacts bucket, creating the
+# holiday-lights-artifacts stack on first use.
+#
+# Usage: scripts/package <dev|prod>
+# Prints "<code-key> <code-version>" on stdout for scripts/deploy-infra; everything else goes to stderr.
+set -euo pipefail
+exec 3>&1 1>&2
+
+cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib.sh
+source scripts/lib.sh
+
+STAGE="${1:-}"
+require_stage "$STAGE"
+REGION="$(param "$STAGE" awsRegion)"
+CODE_KEY="$(code_key "$STAGE")"
+use_project_caches
+
+echo "==> Ensuring the ${ARTIFACTS_STACK} stack in ${REGION} ..."
+aws cloudformation deploy \
+  --region "$REGION" \
+  --stack-name "$ARTIFACTS_STACK" \
+  --template-file infra/artifacts.yaml \
+  --tags "Project=${PROJECT_TAG}" \
+  --no-fail-on-empty-changeset >/dev/null
+BUCKET="$(stack_output "$REGION" "$ARTIFACTS_STACK" BucketName)"
+
+BUILD="dist/lambda"
+ZIP="dist/lambda.zip"
+rm -rf "$BUILD" "$ZIP"
+mkdir -p "$BUILD"
+
+echo "==> Installing runtime dependencies for ${LAMBDA_PYTHON_PLATFORM} / Python ${PYTHON_VERSION} ..."
+uv pip install --quiet \
+  --target "$BUILD" \
+  --python-version "$PYTHON_VERSION" \
+  --python-platform "$LAMBDA_PYTHON_PLATFORM" \
+  --only-binary :all: \
+  -r backend/requirements.txt
+
+echo "==> Copying code and shared settings ..."
+cp -r backend/holiday_lights "$BUILD/"
+cp shared/settings.json "$BUILD/holiday_lights/settings.json"
+find "$BUILD" -type d -name __pycache__ -prune -exec rm -rf {} +
+(cd "$BUILD" && zip -q -r -X ../lambda.zip .)
+
+echo "==> Uploading s3://${BUCKET}/${CODE_KEY} ..."
+VERSION=$(aws s3api put-object \
+  --region "$REGION" \
+  --bucket "$BUCKET" \
+  --key "$CODE_KEY" \
+  --body "$ZIP" \
+  --query VersionId \
+  --output text)
+if [ -z "$VERSION" ] || [ "$VERSION" = "None" ]; then
+  die "The upload returned no VersionId; is versioning on for ${BUCKET}?"
+fi
+
+echo "$CODE_KEY $VERSION" >&3

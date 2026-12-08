@@ -1,0 +1,227 @@
+// fetch wrapper for the API: JSON in and out, a timeout on every call, a correlation ID per request,
+// and errors turned into ApiError with a message that is safe to show.
+
+import { config } from './config.js';
+import { log } from './log.js';
+
+const TIMEOUT_MS = 12000;
+const NETWORK_MESSAGE = 'Network problem. Check your connection and try again.';
+const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
+
+/**
+ * @typedef {object} DisplaySummary
+ * @property {string} placeId
+ * @property {number} lat
+ * @property {number} lng
+ * @property {number} noteCount
+ * @property {number} photoCount
+ * @property {string} [summary]
+ */
+
+/**
+ * @typedef {object} Note
+ * @property {string} id
+ * @property {string} text
+ * @property {string} createdAt ISO 8601 UTC.
+ */
+
+/**
+ * @typedef {object} DisplayDetails
+ * @property {string} placeId
+ * @property {number} lat
+ * @property {number} lng
+ * @property {Note[]} notes
+ * @property {Array<{id: string, url: string, thumbUrl: string, caption?: string}>} photos
+ */
+
+/**
+ * @typedef {object} Candidate
+ * @property {string} placeId
+ * @property {string} address Shown, never stored.
+ * @property {number} lat
+ * @property {number} lng
+ * @property {boolean} partialMatch
+ */
+
+/**
+ * @typedef {object} AddResult
+ * @property {DisplaySummary} display
+ * @property {boolean} created
+ * @property {boolean} [noteAdded]
+ */
+
+/** @typedef {{placeId: string} | {address: string} | {lat: number, lng: number}} GeocodeQuery */
+
+/**
+ * @typedef {object} ReportBody
+ * @property {string} placeId
+ * @property {{type: 'display' | 'note', id?: string}} target
+ * @property {string} reason
+ * @property {string} [details]
+ */
+
+export class ApiError extends Error {
+  /**
+   * @param {number} status HTTP status (0 when the network failed).
+   * @param {string} code Error code from the API, or "network".
+   * @param {string} message Safe to show.
+   * @param {string} correlationId Shown so a visitor can quote it.
+   */
+  constructor(status, code, message, correlationId) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.correlationId = correlationId;
+  }
+}
+
+/**
+ * The message to show for a failed call: the API's own message and reference, or the fallback for
+ * anything else (which is logged, since it is a bug rather than a refusal).
+ * @param {unknown} error
+ * @param {string} fallback
+ * @returns {{message: string, reference?: string}}
+ */
+export function describeError(error, fallback) {
+  if (error instanceof ApiError) {
+    return { message: error.message, reference: error.correlationId };
+  }
+  log.error(fallback, error);
+  return { message: fallback };
+}
+
+/**
+ * Read the error fields from a JSON body, if present.
+ * @param {unknown} data
+ * @returns {{code?: string, message?: string, correlationId?: string}}
+ */
+function errorFields(data) {
+  if (typeof data !== 'object' || data === null) {
+    return {};
+  }
+  const body = /** @type {{error?: {code?: unknown, message?: unknown}, correlationId?: unknown}} */ (data);
+  return {
+    code: typeof body.error?.code === 'string' ? body.error.code : undefined,
+    message: typeof body.error?.message === 'string' ? body.error.message : undefined,
+    correlationId: typeof body.correlationId === 'string' ? body.correlationId : undefined,
+  };
+}
+
+/**
+ * Call the API.
+ * @param {'GET' | 'POST'} method
+ * @param {string} path Starting with "/".
+ * @param {object} [body]
+ * @returns {Promise<unknown>}
+ */
+async function call(method, path, body) {
+  const correlationId = crypto.randomUUID();
+  /** @type {Record<string, string>} */
+  const headers = { 'X-Correlation-Id': correlationId };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  let response;
+  try {
+    response = await fetch(`${config.apiBase}${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    throw new ApiError(0, 'network', NETWORK_MESSAGE, correlationId);
+  }
+  /** @type {unknown} */
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (!response.ok) {
+    const fields = errorFields(data);
+    throw new ApiError(
+      response.status,
+      fields.code ?? 'internal',
+      fields.message ?? GENERIC_MESSAGE,
+      fields.correlationId ?? response.headers.get('x-correlation-id') ?? correlationId,
+    );
+  }
+  return data;
+}
+
+/**
+ * Build a query string.
+ * @param {Record<string, string | undefined>} params
+ * @returns {string}
+ */
+function query(params) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) {
+      search.set(key, value);
+    }
+  }
+  const text = search.toString();
+  return text ? `?${text}` : '';
+}
+
+export const api = {
+  /**
+   * @param {number} season
+   * @returns {Promise<{season: number, displays: DisplaySummary[]}>}
+   */
+  async listDisplays(season) {
+    return /** @type {{season: number, displays: DisplaySummary[]}} */ (
+      await call('GET', `/displays${query({ year: String(season) })}`)
+    );
+  },
+
+  /**
+   * @param {string} placeId
+   * @param {number} season
+   * @returns {Promise<DisplayDetails>}
+   */
+  async getDisplay(placeId, season) {
+    const path = `/displays/${encodeURIComponent(placeId)}${query({ year: String(season) })}`;
+    return /** @type {DisplayDetails} */ (await call('GET', path));
+  },
+
+  /**
+   * @param {GeocodeQuery} lookup
+   * @returns {Promise<{candidates: Candidate[]}>}
+   */
+  async geocode(lookup) {
+    return /** @type {{candidates: Candidate[]}} */ (await call('POST', '/geocode', lookup));
+  },
+
+  /**
+   * @param {string} placeId
+   * @param {string} note Empty for none.
+   * @returns {Promise<AddResult>}
+   */
+  async addDisplay(placeId, note) {
+    const body = note ? { placeId, note } : { placeId };
+    return /** @type {AddResult} */ (await call('POST', '/displays', body));
+  },
+
+  /**
+   * @param {string} placeId
+   * @param {string} text
+   * @returns {Promise<{note: Note}>}
+   */
+  async addNote(placeId, text) {
+    const path = `/displays/${encodeURIComponent(placeId)}/notes`;
+    return /** @type {{note: Note}} */ (await call('POST', path, { text }));
+  },
+
+  /**
+   * @param {ReportBody} report
+   * @returns {Promise<void>}
+   */
+  async report(report) {
+    await call('POST', '/reports', report);
+  },
+};

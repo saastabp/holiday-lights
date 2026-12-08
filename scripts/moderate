@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Owner moderation CLI (backend/scripts/moderate.py). Examples:
+#   scripts/moderate --stage prod reports
+#   scripts/moderate --stage prod hide display <placeId>
+#   scripts/moderate --stage prod hide note <placeId> <noteId>
+#   scripts/moderate --stage prod unhide display <placeId>
+# Run `aws sso login --profile living` first.
+set -euo pipefail
+
+cd "$(dirname "$0")/../backend"
+[ -x .venv/bin/python ] || {
+  echo "✗ backend/.venv is missing; run scripts/setup-dev first" >&2
+  exit 1
+}
+exec .venv/bin/python -m scripts.moderate "$@"

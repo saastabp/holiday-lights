@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Write frontend/js/config.js for local work against the dev stack:
+#   scripts/dev-config && python3 -m http.server 8000 --directory frontend
+# The dev browser key allows http://localhost:8000, and the dev API allows that origin through CORS.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib.sh
+source scripts/lib.sh
+
+readonly STAGE="dev"
+REGION="$(param "$STAGE" awsRegion)"
+STACK="$(param "$STAGE" stackName)"
+DOMAIN="$(stack_output "$REGION" "$STACK" DistributionDomain)"
+
+write_frontend_config "$STAGE" "$REGION" "https://${DOMAIN}/api" frontend/js/config.js
+echo "Wrote frontend/js/config.js (API https://${DOMAIN}/api). It is gitignored; don't commit it."

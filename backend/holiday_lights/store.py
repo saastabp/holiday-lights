@@ -1,0 +1,746 @@
+"""DynamoDB access for the single table: keys, item mapping and conditional writes (PLAN §8.1)."""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import TYPE_CHECKING
+
+from botocore.exceptions import ClientError
+
+if TYPE_CHECKING:
+    from mypy_boto3_dynamodb import DynamoDBClient
+    from mypy_boto3_dynamodb.type_defs import AttributeValueTypeDef, TransactWriteItemTypeDef
+
+logger = logging.getLogger(__name__)
+
+KEY_SEPARATOR = "#"
+SEASON_PREFIX = "SEASON#"
+DISPLAY_PREFIX = "DISPLAY#"
+NOTE_MARKER = "#NOTE#"
+REPORTS_PREFIX = "REPORTS#"
+ID_RANDOM_BYTES = 4
+ID_TIME_FORMAT = "%Y%m%dT%H%M%S%fZ"
+ISO_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+CONDITION_FAILED = "ConditionalCheckFailed"
+ITEM_NOT_EXISTS = "attribute_not_exists(PK)"
+
+Item = dict[str, "AttributeValueTypeDef"]
+
+
+class StoreDataError(Exception):
+    """An item in the table does not have the expected shape."""
+
+
+class ItemKind(StrEnum):
+    """The ``kind`` attribute that says what an item is."""
+
+    DISPLAY = "display"
+    NOTE = "note"
+    REPORT = "report"
+
+
+class Visibility(StrEnum):
+    """Whether a display or note is shown."""
+
+    VISIBLE = "visible"
+    HIDDEN = "hidden"
+
+
+class AddNoteOutcome(StrEnum):
+    """Result of adding a note to an existing display."""
+
+    ADDED = "added"
+    NOT_FOUND = "not_found"
+    HIDDEN = "hidden"
+    LIMIT_REACHED = "limit_reached"
+
+
+@dataclass(frozen=True)
+class Display:
+    """A display in one season. Coordinates are Google content and carry ``geocoded_at`` (PLAN §8.3).
+
+    Parameters
+    ----------
+    place_id : str
+        Google place ID; the display's key.
+    lat, lng : float
+        Location from Google.
+    geocoded_at : datetime
+        When the coordinates were fetched.
+    status : Visibility
+        Shown or hidden.
+    note_count : int
+        Notes ever added (hidden ones included); enforces the per-display limit.
+    photo_count : int
+        Approved photos.
+    created_at : datetime
+        When it was added.
+    client_hash : str
+        Hashed client IP of whoever added it.
+    """
+
+    place_id: str
+    lat: float
+    lng: float
+    geocoded_at: datetime
+    status: Visibility
+    note_count: int
+    photo_count: int
+    created_at: datetime
+    client_hash: str
+
+
+@dataclass(frozen=True)
+class Note:
+    """A note on a display.
+
+    Parameters
+    ----------
+    note_id : str
+        Time-ordered ID.
+    place_id : str
+        The display's place ID.
+    text : str
+        Normalised plain text.
+    status : Visibility
+        Shown or hidden.
+    created_at : datetime
+        When it was added.
+    client_hash : str
+        Hashed client IP of the author.
+    """
+
+    note_id: str
+    place_id: str
+    text: str
+    status: Visibility
+    created_at: datetime
+    client_hash: str
+
+
+@dataclass(frozen=True)
+class DisplayEntry:
+    """A display with its notes, oldest first.
+
+    Parameters
+    ----------
+    display : Display
+        The display.
+    notes : tuple of Note
+        All its notes, hidden ones included; callers filter.
+    """
+
+    display: Display
+    notes: tuple[Note, ...]
+
+    def visible_notes(self) -> tuple[Note, ...]:
+        """Return the notes that are shown, oldest first.
+
+        Returns
+        -------
+        tuple of Note
+            Visible notes.
+        """
+        return tuple(note for note in self.notes if note.status is Visibility.VISIBLE)
+
+
+@dataclass(frozen=True)
+class Report:
+    """A visitor's report about a display, note or photo.
+
+    Parameters
+    ----------
+    report_id : str
+        Time-ordered ID.
+    season : int
+        Season the report was made in.
+    place_id : str
+        The display.
+    target_type : str
+        ``display``, ``note`` or ``photo``.
+    target_id : str or None
+        Note or photo ID.
+    reason : str
+        One of the configured reasons.
+    details : str or None
+        Free text.
+    created_at : datetime
+        When it was made.
+    client_hash : str
+        Hashed client IP of the reporter.
+    resolved : bool
+        Whether the owner has dealt with it.
+    """
+
+    report_id: str
+    season: int
+    place_id: str
+    target_type: str
+    target_id: str | None
+    reason: str
+    details: str | None
+    created_at: datetime
+    client_hash: str
+    resolved: bool = False
+
+
+def new_item_id(now: datetime) -> str:
+    """Return a new ID that sorts by creation time.
+
+    Parameters
+    ----------
+    now : datetime
+        Creation time (UTC).
+
+    Returns
+    -------
+    str
+        For example ``20261207T183000123456Z-1a2b3c4d``.
+    """
+    return f"{now.astimezone(UTC).strftime(ID_TIME_FORMAT)}-{secrets.token_hex(ID_RANDOM_BYTES)}"
+
+
+def iso_utc(moment: datetime) -> str:
+    """Format a moment as ISO 8601 UTC with a ``Z`` suffix.
+
+    Parameters
+    ----------
+    moment : datetime
+        Timezone-aware moment.
+
+    Returns
+    -------
+    str
+        For example ``2026-12-07T18:30:00Z``.
+    """
+    return moment.astimezone(UTC).strftime(ISO_FORMAT)
+
+
+def _parse_iso(value: str) -> datetime:
+    """Parse a timestamp written by ``iso_utc``."""
+    return datetime.strptime(value, ISO_FORMAT).replace(tzinfo=UTC)
+
+
+def season_pk(season: int) -> str:
+    """Return the partition key of a season.
+
+    Parameters
+    ----------
+    season : int
+        Season year.
+
+    Returns
+    -------
+    str
+        ``SEASON#<yyyy>``.
+    """
+    return f"{SEASON_PREFIX}{season}"
+
+
+def display_sk(place_id: str) -> str:
+    """Return the sort key of a display.
+
+    Parameters
+    ----------
+    place_id : str
+        Google place ID.
+
+    Returns
+    -------
+    str
+        ``DISPLAY#<placeId>``.
+    """
+    return f"{DISPLAY_PREFIX}{place_id}"
+
+
+def note_sk(place_id: str, note_id: str) -> str:
+    """Return the sort key of a note.
+
+    Parameters
+    ----------
+    place_id : str
+        Google place ID.
+    note_id : str
+        Note ID.
+
+    Returns
+    -------
+    str
+        ``DISPLAY#<placeId>#NOTE#<noteId>``.
+    """
+    return f"{display_sk(place_id)}{NOTE_MARKER}{note_id}"
+
+
+def _s(value: str) -> AttributeValueTypeDef:
+    """Wrap a string attribute."""
+    return {"S": value}
+
+
+def _n(value: float) -> AttributeValueTypeDef:
+    """Wrap a number attribute."""
+    return {"N": str(value)}
+
+
+def _get_s(item: Mapping[str, AttributeValueTypeDef], key: str) -> str:
+    """Read a required string attribute."""
+    value = item.get(key, {}).get("S")
+    if value is None:
+        raise StoreDataError(f"item is missing string attribute {key}")
+    return value
+
+
+def _get_opt_s(item: Mapping[str, AttributeValueTypeDef], key: str) -> str | None:
+    """Read an optional string attribute."""
+    return item.get(key, {}).get("S")
+
+
+def _get_n(item: Mapping[str, AttributeValueTypeDef], key: str) -> str:
+    """Read a required number attribute as its string form."""
+    value = item.get(key, {}).get("N")
+    if value is None:
+        raise StoreDataError(f"item is missing number attribute {key}")
+    return value
+
+
+def _display_item(season: int, display: Display) -> Item:
+    """Map a display to a DynamoDB item."""
+    return {
+        "PK": _s(season_pk(season)),
+        "SK": _s(display_sk(display.place_id)),
+        "kind": _s(ItemKind.DISPLAY),
+        "placeId": _s(display.place_id),
+        "lat": _n(display.lat),
+        "lng": _n(display.lng),
+        "geocodedAt": _s(iso_utc(display.geocoded_at)),
+        "status": _s(display.status),
+        "noteCount": _n(display.note_count),
+        "photoCount": _n(display.photo_count),
+        "createdAt": _s(iso_utc(display.created_at)),
+        "clientHash": _s(display.client_hash),
+    }
+
+
+def _note_item(season: int, note: Note) -> Item:
+    """Map a note to a DynamoDB item."""
+    return {
+        "PK": _s(season_pk(season)),
+        "SK": _s(note_sk(note.place_id, note.note_id)),
+        "kind": _s(ItemKind.NOTE),
+        "placeId": _s(note.place_id),
+        "noteId": _s(note.note_id),
+        "text": _s(note.text),
+        "status": _s(note.status),
+        "createdAt": _s(iso_utc(note.created_at)),
+        "clientHash": _s(note.client_hash),
+    }
+
+
+def _report_item(report: Report) -> Item:
+    """Map a report to a DynamoDB item."""
+    item: Item = {
+        "PK": _s(f"{REPORTS_PREFIX}{report.season}"),
+        "SK": _s(report.report_id),
+        "kind": _s(ItemKind.REPORT),
+        "placeId": _s(report.place_id),
+        "targetType": _s(report.target_type),
+        "reason": _s(report.reason),
+        "createdAt": _s(iso_utc(report.created_at)),
+        "clientHash": _s(report.client_hash),
+        "resolved": {"BOOL": report.resolved},
+    }
+    if report.target_id is not None:
+        item["targetId"] = _s(report.target_id)
+    if report.details is not None:
+        item["details"] = _s(report.details)
+    return item
+
+
+def _parse_display(item: Mapping[str, AttributeValueTypeDef]) -> Display:
+    """Map a DynamoDB item to a display."""
+    return Display(
+        place_id=_get_s(item, "placeId"),
+        lat=float(_get_n(item, "lat")),
+        lng=float(_get_n(item, "lng")),
+        geocoded_at=_parse_iso(_get_s(item, "geocodedAt")),
+        status=Visibility(_get_s(item, "status")),
+        note_count=int(_get_n(item, "noteCount")),
+        photo_count=int(_get_n(item, "photoCount")),
+        created_at=_parse_iso(_get_s(item, "createdAt")),
+        client_hash=_get_s(item, "clientHash"),
+    )
+
+
+def _parse_note(item: Mapping[str, AttributeValueTypeDef]) -> Note:
+    """Map a DynamoDB item to a note."""
+    return Note(
+        note_id=_get_s(item, "noteId"),
+        place_id=_get_s(item, "placeId"),
+        text=_get_s(item, "text"),
+        status=Visibility(_get_s(item, "status")),
+        created_at=_parse_iso(_get_s(item, "createdAt")),
+        client_hash=_get_s(item, "clientHash"),
+    )
+
+
+def _parse_report(season: int, item: Mapping[str, AttributeValueTypeDef]) -> Report:
+    """Map a DynamoDB item to a report."""
+    return Report(
+        report_id=_get_s(item, "SK"),
+        season=season,
+        place_id=_get_s(item, "placeId"),
+        target_type=_get_s(item, "targetType"),
+        target_id=_get_opt_s(item, "targetId"),
+        reason=_get_s(item, "reason"),
+        details=_get_opt_s(item, "details"),
+        created_at=_parse_iso(_get_s(item, "createdAt")),
+        client_hash=_get_s(item, "clientHash"),
+        resolved=item.get("resolved", {}).get("BOOL") is True,
+    )
+
+
+def _first_cancellation_code(error: ClientError) -> str | None:
+    """Return the cancellation code of a transaction's first item, if any."""
+    reasons = error.response.get("CancellationReasons", [])
+    if isinstance(reasons, list) and reasons and isinstance(reasons[0], dict):
+        code = reasons[0].get("Code")
+        return code if isinstance(code, str) else None
+    return None
+
+
+class Store:
+    """Reads and writes the app's items in one DynamoDB table.
+
+    Parameters
+    ----------
+    client : DynamoDBClient
+        Shared DynamoDB client, created once at module load.
+    table_name : str
+        Table name.
+    """
+
+    def __init__(self, client: DynamoDBClient, table_name: str) -> None:
+        self._client = client
+        self._table = table_name
+
+    def _query(self, pk: str, sk_prefix: str | None = None) -> Iterator[dict[str, AttributeValueTypeDef]]:
+        """Yield every item in a partition, optionally under a sort-key prefix, following pages."""
+        values: dict[str, AttributeValueTypeDef] = {":pk": _s(pk)}
+        condition = "PK = :pk"
+        if sk_prefix is not None:
+            condition += " AND begins_with(SK, :prefix)"
+            values[":prefix"] = _s(sk_prefix)
+        start_key: dict[str, AttributeValueTypeDef] | None = None
+        while True:
+            if start_key is None:
+                page = self._client.query(
+                    TableName=self._table, KeyConditionExpression=condition, ExpressionAttributeValues=values
+                )
+            else:
+                page = self._client.query(
+                    TableName=self._table,
+                    KeyConditionExpression=condition,
+                    ExpressionAttributeValues=values,
+                    ExclusiveStartKey=start_key,
+                )
+            yield from page["Items"]
+            start_key = page.get("LastEvaluatedKey")
+            if not start_key:
+                return
+
+    @staticmethod
+    def _group(items: Iterator[dict[str, AttributeValueTypeDef]], place_id: str | None) -> list[DisplayEntry]:
+        """Group display and note items into entries, keeping notes in key (time) order."""
+        displays: dict[str, Display] = {}
+        notes: dict[str, list[Note]] = {}
+        for item in items:
+            kind = _get_opt_s(item, "kind")
+            item_place = _get_opt_s(item, "placeId")
+            if place_id is not None and item_place != place_id:
+                continue
+            if kind == ItemKind.DISPLAY:
+                display = _parse_display(item)
+                displays[display.place_id] = display
+            elif kind == ItemKind.NOTE:
+                note = _parse_note(item)
+                notes.setdefault(note.place_id, []).append(note)
+        return [DisplayEntry(display, tuple(notes.get(pid, ()))) for pid, display in displays.items()]
+
+    def season_entries(self, season: int) -> list[DisplayEntry]:
+        """Return every display of a season with its notes (one paginated Query).
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+
+        Returns
+        -------
+        list of DisplayEntry
+            All displays, hidden ones included.
+        """
+        return self._group(self._query(season_pk(season)), None)
+
+    def display_entry(self, season: int, place_id: str) -> DisplayEntry | None:
+        """Return one display with its notes.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        place_id : str
+            Google place ID.
+
+        Returns
+        -------
+        DisplayEntry or None
+            None if the display does not exist in that season.
+        """
+        entries = self._group(self._query(season_pk(season), display_sk(place_id)), place_id)
+        return entries[0] if entries else None
+
+    def get_display(self, season: int, place_id: str) -> Display | None:
+        """Return one display without its notes.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        place_id : str
+            Google place ID.
+
+        Returns
+        -------
+        Display or None
+            None if it does not exist.
+        """
+        response = self._client.get_item(
+            TableName=self._table,
+            Key={"PK": _s(season_pk(season)), "SK": _s(display_sk(place_id))},
+            ConsistentRead=True,
+        )
+        item = response.get("Item")
+        return _parse_display(item) if item else None
+
+    def create_display(self, season: int, display: Display, note: Note | None) -> bool:
+        """Create a display, with its first note, unless the place is already in the season.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        display : Display
+            The new display (``note_count`` already counts ``note``).
+        note : Note or None
+            Optional first note.
+
+        Returns
+        -------
+        bool
+            True if created; False if the display already existed (nothing written).
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        items: list[TransactWriteItemTypeDef] = [
+            {
+                "Put": {
+                    "TableName": self._table,
+                    "Item": _display_item(season, display),
+                    "ConditionExpression": ITEM_NOT_EXISTS,
+                }
+            }
+        ]
+        if note is not None:
+            items.append(
+                {
+                    "Put": {
+                        "TableName": self._table,
+                        "Item": _note_item(season, note),
+                        "ConditionExpression": ITEM_NOT_EXISTS,
+                    }
+                }
+            )
+        try:
+            self._client.transact_write_items(TransactItems=items)
+        except self._client.exceptions.TransactionCanceledException as exc:
+            if _first_cancellation_code(exc) == CONDITION_FAILED:
+                logger.info("store.display_exists season=%d place_id=%s", season, display.place_id)
+                return False
+            raise
+        logger.info(
+            "store.put op=create_display season=%d place_id=%s with_note=%s",
+            season,
+            display.place_id,
+            note is not None,
+        )
+        return True
+
+    def add_note(self, season: int, note: Note, max_notes: int) -> AddNoteOutcome:
+        """Add a note to a visible display that has room for it, atomically with its count.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        note : Note
+            The note.
+        max_notes : int
+            Most notes a display may collect.
+
+        Returns
+        -------
+        AddNoteOutcome
+            ``ADDED``, or why it was not added.
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        items: list[TransactWriteItemTypeDef] = [
+            {
+                "Update": {
+                    "TableName": self._table,
+                    "Key": {"PK": _s(season_pk(season)), "SK": _s(display_sk(note.place_id))},
+                    "UpdateExpression": "ADD noteCount :one",
+                    "ConditionExpression": "attribute_exists(PK) AND #status = :visible AND noteCount < :max",
+                    "ExpressionAttributeNames": {"#status": "status"},
+                    "ExpressionAttributeValues": {
+                        ":one": _n(1),
+                        ":visible": _s(Visibility.VISIBLE),
+                        ":max": _n(max_notes),
+                    },
+                }
+            },
+            {
+                "Put": {
+                    "TableName": self._table,
+                    "Item": _note_item(season, note),
+                    "ConditionExpression": ITEM_NOT_EXISTS,
+                }
+            },
+        ]
+        try:
+            self._client.transact_write_items(TransactItems=items)
+        except self._client.exceptions.TransactionCanceledException as exc:
+            if _first_cancellation_code(exc) != CONDITION_FAILED:
+                raise
+            outcome = self._why_note_refused(season, note.place_id)
+            logger.info(
+                "store.note_refused season=%d place_id=%s outcome=%s", season, note.place_id, outcome
+            )
+            return outcome
+        logger.info(
+            "store.put op=add_note season=%d place_id=%s note_id=%s", season, note.place_id, note.note_id
+        )
+        return AddNoteOutcome.ADDED
+
+    def _why_note_refused(self, season: int, place_id: str) -> AddNoteOutcome:
+        """Read the display to explain a failed note condition."""
+        display = self.get_display(season, place_id)
+        if display is None:
+            return AddNoteOutcome.NOT_FOUND
+        if display.status is Visibility.HIDDEN:
+            return AddNoteOutcome.HIDDEN
+        return AddNoteOutcome.LIMIT_REACHED
+
+    def put_report(self, report: Report) -> None:
+        """Store a report.
+
+        Parameters
+        ----------
+        report : Report
+            The report.
+        """
+        self._client.put_item(TableName=self._table, Item=_report_item(report))
+        logger.info(
+            "store.put op=report season=%d report_id=%s place_id=%s",
+            report.season,
+            report.report_id,
+            report.place_id,
+        )
+
+    def reports(self, season: int) -> list[Report]:
+        """Return a season's reports, oldest first.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+
+        Returns
+        -------
+        list of Report
+            The reports.
+        """
+        return [_parse_report(season, item) for item in self._query(f"{REPORTS_PREFIX}{season}")]
+
+    def set_status(self, season: int, sort_key: str, status: Visibility) -> bool:
+        """Show or hide a display or note.
+
+        Parameters
+        ----------
+        season : int
+            Season year.
+        sort_key : str
+            ``display_sk(...)`` or ``note_sk(...)``.
+        status : Visibility
+            New status.
+
+        Returns
+        -------
+        bool
+            False if the item does not exist.
+
+        Raises
+        ------
+        botocore.exceptions.ClientError
+            For any other DynamoDB failure.
+        """
+        try:
+            response = self._client.update_item(
+                TableName=self._table,
+                Key={"PK": _s(season_pk(season)), "SK": _s(sort_key)},
+                UpdateExpression="SET #status = :status",
+                ConditionExpression="attribute_exists(PK)",
+                ExpressionAttributeNames={"#status": "status"},
+                ExpressionAttributeValues={":status": _s(status)},
+                ReturnValues="UPDATED_OLD",
+            )
+        except self._client.exceptions.ConditionalCheckFailedException:
+            return False
+        old = response.get("Attributes", {}).get("status", {}).get("S")
+        logger.info("store.status season=%d sk=%s from=%s to=%s", season, sort_key, old, status)
+        return True
+
+    def increment_counter(self, pk: str, sk: str, expires_at: int) -> int:
+        """Add one to a counter item and return the new count.
+
+        Parameters
+        ----------
+        pk, sk : str
+            The counter's key.
+        expires_at : int
+            Epoch seconds when DynamoDB TTL may delete the counter.
+
+        Returns
+        -------
+        int
+            The count after this increment.
+        """
+        response = self._client.update_item(
+            TableName=self._table,
+            Key={"PK": _s(pk), "SK": _s(sk)},
+            UpdateExpression="ADD #count :one SET expiresAt = if_not_exists(expiresAt, :expires)",
+            ExpressionAttributeNames={"#count": "count"},
+            ExpressionAttributeValues={":one": _n(1), ":expires": _n(expires_at)},
+            ReturnValues="UPDATED_NEW",
+        )
+        return int(_get_n(response.get("Attributes", {}), "count"))

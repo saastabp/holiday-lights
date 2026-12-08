@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Kauaʻi Holiday Lights</title>
+  <meta name="description" content="A free map of holiday light displays on Kauaʻi. Find the lights, get directions, and add the ones you discover.">
+  <meta name="theme-color" content="#1F3B4D">
+  <link rel="icon" href="/images/tree.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/lato-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/app.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="topbar__brand" href="https://360balancedliving.com" target="_blank" rel="noopener">
+      <img src="/images/360-balanced-living-logo-NAV-darkbg.svg" alt="360 Balanced Living" width="126" height="35">
+    </a>
+    <h1 class="topbar__title">Kauaʻi Holiday Lights</h1>
+    <span class="topbar__season" id="season-label"></span>
+    <button type="button" class="icon-button icon-button--light" id="info-button" aria-label="About this map">i</button>
+  </header>
+
+  <main class="stage">
+    <div id="map" class="map" role="region" aria-label="Map of holiday light displays"></div>
+    <button type="button" class="fab" id="add-button">+ Add lights</button>
+
+    <section id="card" class="card" aria-label="Selected display" hidden></section>
+
+    <aside id="panel" class="panel" aria-labelledby="panel-title" hidden>
+      <header class="panel__header">
+        <h2 id="panel-title" class="panel__title">Holiday lights</h2>
+        <button type="button" class="icon-button" id="panel-close" aria-label="Close details">×</button>
+      </header>
+      <div id="panel-body" class="panel__body"></div>
+    </aside>
+
+    <dialog id="add-sheet" class="sheet" aria-labelledby="add-title">
+      <header class="sheet__header">
+        <h2 id="add-title">Add holiday lights</h2>
+        <button type="button" class="icon-button" id="add-close" aria-label="Close">×</button>
+      </header>
+
+      <section id="add-step-find">
+        <form id="find-form" role="search" autocomplete="off">
+          <label for="address-input">Address or cross streets</label>
+          <div class="combo">
+            <input id="address-input" type="text" inputmode="search" enterkeyhint="search"
+                   placeholder="e.g. Kuhio Hwy &amp; Kipapa Rd" role="combobox" aria-autocomplete="list"
+                   aria-expanded="false" aria-controls="suggestions">
+            <ul id="suggestions" class="suggestions" role="listbox" aria-label="Suggestions" hidden></ul>
+          </div>
+          <div class="row">
+            <button type="submit" class="button button--primary">Find</button>
+            <button type="button" class="button" id="locate-button">Use my location</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="add-step-choose" hidden>
+        <h3 id="choose-title">Did you mean…?</h3>
+        <ul id="choices" class="choices"></ul>
+        <button type="button" class="link-button" id="choose-back">Search again</button>
+      </section>
+
+      <section id="add-step-confirm" hidden>
+        <p class="muted">The pin shows where the tree will go.</p>
+        <p class="confirm-address" id="confirm-address"></p>
+        <form id="confirm-form">
+          <label for="add-note">Note (optional)</label>
+          <textarea id="add-note" rows="3" placeholder="What makes these lights special?"></textarea>
+          <div class="note-form__row"><span id="add-counter" class="counter" aria-live="polite"></span></div>
+          <div class="row">
+            <button type="button" class="button" id="confirm-back">Back</button>
+            <button type="submit" class="button button--primary" id="confirm-submit">Add to map</button>
+          </div>
+        </form>
+      </section>
+
+      <p id="add-message" class="error" role="alert" hidden></p>
+    </dialog>
+  </main>
+
+  <dialog id="info-dialog" class="modal" aria-labelledby="info-title">
+    <header class="modal__header">
+      <h2 id="info-title">Mele Kalikimaka!</h2>
+      <button type="button" class="icon-button" id="info-close" aria-label="Close">×</button>
+    </header>
+    <div class="modal__body">
+      <p>This is a passion project — we LOVE holiday lights! Our family tradition was to load into the car and
+        go find as many lights as possible. We have continued that tradition with the grandkids, and if this is
+        not already a holiday tradition with your family, we hope you can start it this season.</p>
+      <p>Add an address you want to see on the map and a Christmas tree appears right away. You can leave a
+        short description, too.</p>
+      <p>This map is free to use! If you've enjoyed it even a little, please consider donating to the Kauaʻi
+        Independent Food Bank to help others.</p>
+      <p><a class="button button--primary" href="https://www.kauaifoodbank.org/" target="_blank"
+            rel="noopener">Donate to the Kauaʻi Independent Food Bank</a></p>
+      <p>We are so fortunate to have so many families decorate their homes for all our enjoyment, so to them a
+        big Mahalo Nui Loa!</p>
+      <p class="signature">— 360 Balanced Living</p>
+
+      <h3>Using the map</h3>
+      <ul>
+        <li>Tap a tree to see notes and get directions.</li>
+        <li>Tap <strong>+ Add lights</strong> to put a display on the map.</li>
+        <li>To report a problem with a display or a note, open it and choose <strong>Report</strong>.</li>
+      </ul>
+
+      <label for="season-select">Season</label>
+      <select id="season-select"></select>
+
+      <h3>Privacy</h3>
+      <p class="small">Most displays are private homes, often added by someone else. If yours is on the map
+        and you'd like it removed, open it and choose <strong>Report → This is my home</strong>; we act on
+        these promptly. We store the places, notes and photos people add, and a scrambled (hashed) form of your
+        IP address to limit abuse; we never store your IP address itself. Google Maps provides the map and
+        the address lookups.</p>
+    </div>
+    <footer class="modal__footer">
+      <a href="https://360balancedliving.com" target="_blank" rel="noopener" class="credit">
+        <span>Brought to you by</span>
+        <img src="/images/360-balanced-living-logo-inline.svg" alt="360 Balanced Living" width="180" height="50">
+      </a>
+    </footer>
+  </dialog>
+
+  <dialog id="report-dialog" class="modal" aria-labelledby="report-title">
+    <form id="report-form">
+      <header class="modal__header">
+        <h2 id="report-title">Report this display</h2>
+      </header>
+      <div class="modal__body">
+        <fieldset>
+          <legend>What's wrong?</legend>
+          <div id="report-reasons"></div>
+        </fieldset>
+        <label for="report-details">Details (optional)</label>
+        <textarea id="report-details" rows="3"></textarea>
+        <div class="note-form__row"><span id="report-counter" class="counter" aria-live="polite"></span></div>
+      </div>
+      <footer class="modal__footer row">
+        <button type="button" class="button" id="report-cancel">Cancel</button>
+        <button type="submit" class="button button--primary" id="report-submit">Send report</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <noscript><p class="noscript">This map needs JavaScript turned on.</p></noscript>
+</body>
+</html>

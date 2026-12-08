@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Smoke tests after a deploy (PLAN §13). Read-only apart from two geocode lookups; nothing is stored.
+#
+# Usage: scripts/smoke <dev|prod>
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib.sh
+source scripts/lib.sh
+
+STAGE="${1:-}"
+require_stage "$STAGE"
+REGION="$(param "$STAGE" awsRegion)"
+STACK="$(param "$STAGE" stackName)"
+SITE="$(stack_output "$REGION" "$STACK" SiteUrl)"
+DIRECT="$(stack_output "$REGION" "$STACK" ApiDirectUrl)"
+DOMAIN="$(jq -r '.domainName' "infra/params/${STAGE}.json")"
+
+# A known Kauaʻi address (Kauaʻi Museum, Līhuʻe) and a place on Oʻahu (outside the area).
+readonly KAUAI_ADDRESS="4428 Rice St, Lihue, HI 96766"
+readonly OAHU_ADDRESS="364 S King St, Honolulu, HI 96813"
+readonly TIMEOUT_SECONDS=15
+
+FAILURES=0
+pass() { echo "✓ $*"; }
+fail() {
+  echo "✗ $*" >&2
+  FAILURES=$((FAILURES + 1))
+}
+
+# status <method> <url> [json-body] -> prints the HTTP status code
+status() {
+  local method="$1" url="$2" body="${3:-}"
+  if [ -n "$body" ]; then
+    curl -s -o /dev/null -w '%{http_code}' --max-time "$TIMEOUT_SECONDS" -X "$method" \
+      -H 'Content-Type: application/json' --data "$body" "$url"
+  else
+    curl -s -o /dev/null -w '%{http_code}' --max-time "$TIMEOUT_SECONDS" -X "$method" "$url"
+  fi
+}
+
+expect() {
+  local want="$1" got="$2" what="$3"
+  if [ "$got" = "$want" ]; then
+    pass "${what} (${got})"
+  else
+    fail "${what}: expected ${want}, got ${got}"
+  fi
+}
+
+echo "==> Smoke tests for ${STAGE} at ${SITE}"
+
+# "|| true" on each capture: under set -e a timed-out curl would otherwise end the run without a report.
+HEALTH="$(curl -s --max-time "$TIMEOUT_SECONDS" "${SITE}/api/health" || true)"
+if jq -e '.ok == true' >/dev/null 2>&1 <<<"$HEALTH"; then
+  pass "GET /api/health ($(jq -r '.version' <<<"$HEALTH"))"
+else
+  fail "GET /api/health returned: ${HEALTH}"
+fi
+
+expect 200 "$(status GET "${SITE}/api/displays")" "GET /api/displays"
+expect 200 "$(status POST "${SITE}/api/geocode" "$(jq -cn --arg a "$KAUAI_ADDRESS" '{address: $a}')")" \
+  "Geocode a Kauaʻi address"
+expect 422 "$(status POST "${SITE}/api/geocode" "$(jq -cn --arg a "$OAHU_ADDRESS" '{address: $a}')")" \
+  "Geocode an Oʻahu address is refused"
+expect 403 "$(status GET "${DIRECT}/api/health")" "Direct execute-api call is refused"
+
+HEADERS="$(curl -sI --max-time "$TIMEOUT_SECONDS" "${SITE}/" | tr -d '\r' | tr '[:upper:]' '[:lower:]' || true)"
+for header in strict-transport-security content-security-policy x-content-type-options x-frame-options \
+  referrer-policy permissions-policy; do
+  if grep -q "^${header}:" <<<"$HEADERS"; then
+    pass "Header ${header} on /"
+  else
+    fail "Header ${header} missing on /"
+  fi
+done
+
+if [ -n "$DOMAIN" ]; then
+  LOCATION="$(curl -sI --max-time "$TIMEOUT_SECONDS" "https://www.${DOMAIN}/?year=2026" | tr -d '\r' |
+    awk 'tolower($1) == "location:" { print $2 }' || true)"
+  if [ "$LOCATION" = "https://${DOMAIN}/?year=2026" ]; then
+    pass "www redirects to the apex"
+  else
+    fail "www redirect went to '${LOCATION}'"
+  fi
+fi
+
+if [ "$FAILURES" -gt 0 ]; then
+  die "${FAILURES} smoke test(s) failed"
+fi
+echo "All smoke tests passed."

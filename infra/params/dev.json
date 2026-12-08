@@ -1,0 +1,18 @@
+{
+  "stage": "dev",
+  "awsRegion": "us-west-2",
+  "stackName": "holiday-lights-dev",
+  "domainName": "",
+  "certificateArn": "",
+  "hostedZoneId": "",
+  "alertEmail": "saastabp@gmail.com",
+  "googleSecretId": "holiday-lights/dev/google",
+  "appSecretId": "holiday-lights/dev/app",
+  "logLevel": "INFO",
+  "apiReservedConcurrency": 0,
+  "stageThrottle": { "rate": 20, "burst": 40 },
+  "postThrottle": { "rate": 5, "burst": 10 },
+  "rateLimitsPerHour": { "geocode": 30, "displays": 10, "notes": 20, "reports": 10 },
+  "corsOrigins": ["http://localhost:8000"],
+  "monthlyBudgetUsd": "0"
+}

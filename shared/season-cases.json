@@ -1,0 +1,6 @@
+[
+  { "utc": "2026-12-31T22:00:00Z", "season": 2026, "case": "31 Dec, noon in Hawaiʻi" },
+  { "utc": "2027-01-01T10:00:00Z", "season": 2026, "case": "1 Jan, midnight in Hawaiʻi: still last season" },
+  { "utc": "2027-07-01T09:59:59Z", "season": 2026, "case": "30 Jun, 23:59:59 in Hawaiʻi (already July in UTC)" },
+  { "utc": "2027-07-01T10:00:00Z", "season": 2027, "case": "1 Jul, midnight in Hawaiʻi: new season" }
+]

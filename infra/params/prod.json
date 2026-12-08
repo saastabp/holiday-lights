@@ -1,0 +1,18 @@
+{
+  "stage": "prod",
+  "awsRegion": "us-west-2",
+  "stackName": "holiday-lights-prod",
+  "domainName": "kauaiholidaylights.com",
+  "certificateArn": "arn:aws:acm:us-east-1:730335513412:certificate/26828ee8-ba5d-4d9d-929a-b1b2fb6fb990",
+  "hostedZoneId": "Z0165038U4GLYO7KU63U",
+  "alertEmail": "saastabp@gmail.com",
+  "googleSecretId": "holiday-lights/prod/google",
+  "appSecretId": "holiday-lights/prod/app",
+  "logLevel": "INFO",
+  "apiReservedConcurrency": 0,
+  "stageThrottle": { "rate": 20, "burst": 40 },
+  "postThrottle": { "rate": 5, "burst": 10 },
+  "rateLimitsPerHour": { "geocode": 30, "displays": 10, "notes": 20, "reports": 10 },
+  "corsOrigins": [],
+  "monthlyBudgetUsd": "10"
+}

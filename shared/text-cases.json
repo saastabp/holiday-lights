@@ -1,0 +1,19 @@
+{
+  "about": "Text normalisation cases shared by backend/tests/test_pure.py and frontend/tests/text.test.js. {U+XXXX} stands for that code point, so no invisible character is ever written into a file.",
+  "cases": [
+    { "case": "whitespace collapsed and trimmed", "input": "  Big\n\ttree  ", "expected": "Big tree" },
+    { "case": "bidi override and NUL dropped", "input": "Big{U+202E} tree{U+0000}", "expected": "Big tree" },
+    {
+      "case": "emoji zero-width-joiner sequence kept",
+      "input": "Mele Kalikimaka {U+1F468}{U+200D}{U+1F469}{U+200D}{U+1F467}",
+      "expected": "Mele Kalikimaka {U+1F468}{U+200D}{U+1F469}{U+200D}{U+1F467}"
+    },
+    { "case": "byte order mark dropped, not turned into a space", "input": "a{U+FEFF}b", "expected": "ab" },
+    { "case": "file separator control becomes a space", "input": "a{U+001C}b", "expected": "a b" },
+    { "case": "next-line control becomes a space", "input": "a{U+0085}b", "expected": "a b" },
+    { "case": "no-break spaces collapse", "input": "a{U+00A0}{U+00A0}b", "expected": "a b" },
+    { "case": "private use character dropped", "input": "a{U+E000}b", "expected": "ab" },
+    { "case": "decomposed macron composed (NFC)", "input": "Li{U+0304}hu{U+02BB}e", "expected": "L{U+012B}hu{U+02BB}e" },
+    { "case": "only whitespace", "input": " \n\t ", "expected": "" }
+  ]
+}

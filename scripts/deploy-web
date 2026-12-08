@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Publish frontend/ to the stage's web bucket with a generated config.js, then invalidate CloudFront.
+# The web bucket holds only the site (photos live in a separate bucket), so --delete is safe.
+#
+# Usage: scripts/deploy-web <dev|prod>
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib.sh
+source scripts/lib.sh
+
+STAGE="${1:-}"
+require_stage "$STAGE"
+REGION="$(param "$STAGE" awsRegion)"
+STACK="$(param "$STAGE" stackName)"
+BUCKET="$(stack_output "$REGION" "$STACK" WebBucketName)"
+DISTRIBUTION="$(stack_output "$REGION" "$STACK" DistributionId)"
+SITE="$(stack_output "$REGION" "$STACK" SiteUrl)"
+
+# Stage the files so the source tree is never modified; tests and local config are not published.
+OUT="dist/web-${STAGE}"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+cp -r frontend/. "$OUT/"
+rm -rf "$OUT/tests" "$OUT/jsconfig.json" "$OUT/js/config.js" "$OUT/js/config.d.ts"
+
+echo "==> Writing config.js for ${STAGE} ..."
+write_frontend_config "$STAGE" "$REGION" "/api" "$OUT/js/config.js"
+
+echo "==> Syncing to s3://${BUCKET} ..."
+# Fonts and images change rarely: one day. HTML, JS and CSS: five minutes, so a deploy shows up quickly.
+aws s3 sync "$OUT/" "s3://${BUCKET}/" --region "$REGION" --delete \
+  --exclude '*.html' --exclude '*.js' --exclude '*.css' \
+  --cache-control 'public, max-age=86400'
+aws s3 sync "$OUT/" "s3://${BUCKET}/" --region "$REGION" --delete \
+  --exclude '*' --include '*.html' --include '*.js' --include '*.css' \
+  --cache-control 'public, max-age=300'
+
+echo "==> Invalidating CloudFront ${DISTRIBUTION} ..."
+INVALIDATION=$(aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths '/*' \
+  --query 'Invalidation.Id' --output text)
+aws cloudfront wait invalidation-completed --distribution-id "$DISTRIBUTION" --id "$INVALIDATION"
+
+echo "Done: ${SITE}"

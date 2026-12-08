@@ -1,0 +1,46 @@
+/* Brand tokens (360 Balanced Living, 2026 palette) and self-hosted fonts (OFL). */
+
+@font-face {
+  font-family: 'Lato';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/lato-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Lato';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/lato-700.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Playfair Display';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/playfair-display-700.woff2') format('woff2');
+}
+
+:root {
+  --navy: #1f3b4d;
+  --terracotta: #c2483a;
+  --terracotta-hover: #a23a2e;
+  --gold: #d9a02c;
+  --cream: #fbf8f2;
+  --gray: #555;
+  --white: #fff;
+  --error: #a83232;
+  --line: rgb(31 59 77 / 15%);
+  --shadow: 0 6px 24px rgb(0 0 0 / 35%);
+
+  --font-body: 'Lato', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-heading: 'Playfair Display', Georgia, serif;
+
+  --radius: 14px;
+  --gap: 0.75rem;
+  --topbar-height: 3.25rem;
+  --panel-width: 400px;
+}

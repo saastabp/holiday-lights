@@ -1,0 +1,172 @@
+"""The ``api`` Lambda's shared dependencies, built once per container."""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+import boto3
+import urllib3
+from botocore.config import Config
+
+from holiday_lights.alerts import Alerts
+from holiday_lights.config import ApiConfig, load_api_config
+from holiday_lights.errors import ApiError, ErrorCode
+from holiday_lights.google_geocode import Geocoder, GoogleGeocoder
+from holiday_lights.rate_limit import RateLimiter, client_hash, client_key
+from holiday_lights.season import season_for
+from holiday_lights.secret_cache import SecretCache
+from holiday_lights.store import Store
+from holiday_lights.web import VIEWER_ADDRESS_HEADER, Request
+
+logger = logging.getLogger(__name__)
+
+# AWS SDK calls: fail fast inside the 10 s Lambda timeout, with the SDK's standard retries.
+AWS_CLIENT_CONFIG = Config(connect_timeout=2, read_timeout=3, retries={"mode": "standard", "max_attempts": 3})
+GOOGLE_KEY_FIELD = "serverKey"
+ORIGIN_VERIFY_FIELD = "originVerify"
+IP_HASH_SALT_FIELD = "ipHashSalt"
+
+
+def utc_now() -> datetime:
+    """Return the current time in UTC.
+
+    Returns
+    -------
+    datetime
+        Timezone-aware now.
+    """
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class AppContext:
+    """Everything a route needs; tests build one with fakes.
+
+    Parameters
+    ----------
+    config : ApiConfig
+        Configuration.
+    store : Store
+        Table access.
+    geocoder : Geocoder
+        Google lookups.
+    rate_limiter : RateLimiter
+        Per-client limits.
+    alerts : Alerts
+        Owner notices.
+    secrets : SecretCache
+        Secret values.
+    clock : Callable[[], datetime]
+        Current time (UTC).
+    """
+
+    config: ApiConfig
+    store: Store
+    geocoder: Geocoder
+    rate_limiter: RateLimiter
+    alerts: Alerts
+    secrets: SecretCache
+    clock: Callable[[], datetime]
+
+    def season_of(self, moment: datetime) -> int:
+        """Return the season a moment belongs to.
+
+        Parameters
+        ----------
+        moment : datetime
+            Timezone-aware moment.
+
+        Returns
+        -------
+        int
+            Season year.
+        """
+        season = self.config.shared.season
+        return season_for(moment, season.timezone, season.start_month)
+
+    def current_season(self) -> int:
+        """Return the current season.
+
+        Returns
+        -------
+        int
+            Season year.
+        """
+        return self.season_of(self.clock())
+
+    def origin_verify_value(self) -> str:
+        """Return the secret header value CloudFront adds to every API request.
+
+        Returns
+        -------
+        str
+            The expected ``X-Origin-Verify`` value.
+        """
+        return self.secrets.field(self.config.app_secret_id, ORIGIN_VERIFY_FIELD)
+
+    def client_hash(self, request: Request) -> str:
+        """Return the hashed client IP from the header CloudFront sets.
+
+        Parameters
+        ----------
+        request : Request
+            The request (already origin-verified, so the header can be trusted).
+
+        Returns
+        -------
+        str
+            Keyed hash of the client IP (of its /64 for IPv6).
+
+        Raises
+        ------
+        ApiError
+            ``forbidden`` if the header is missing or not an IP address.
+        """
+        raw = request.headers.get(VIEWER_ADDRESS_HEADER)
+        ip_text = raw.rsplit(":", 1)[0].strip("[]") if raw else ""
+        try:
+            ip = ipaddress.ip_address(ip_text)
+        except ValueError as exc:
+            logger.warning("authz.client decision=denied reason=no_viewer_address")
+            raise ApiError(ErrorCode.FORBIDDEN, "Forbidden.") from exc
+        salt = self.secrets.field(self.config.app_secret_id, IP_HASH_SALT_FIELD)
+        hashed = client_hash(salt, client_key(ip))
+        logger.info("request.client client=%s", hashed)
+        return hashed
+
+
+def build_api_context() -> AppContext:
+    """Create the configuration and the shared AWS and HTTP clients for the ``api`` Lambda.
+
+    Returns
+    -------
+    AppContext
+        The context, reused across invocations of one container.
+
+    Raises
+    ------
+    holiday_lights.config.ConfigError
+        If the environment or the settings file is invalid.
+    """
+    config = load_api_config()
+    session = boto3.session.Session()
+    secrets = SecretCache(session.client("secretsmanager", config=AWS_CLIENT_CONFIG))
+    store = Store(session.client("dynamodb", config=AWS_CLIENT_CONFIG), config.table_name)
+    geocoder = GoogleGeocoder(
+        urllib3.PoolManager(),
+        lambda: secrets.field(config.google_secret_id, GOOGLE_KEY_FIELD),
+        config.shared.region,
+    )
+    return AppContext(
+        config=config,
+        store=store,
+        geocoder=geocoder,
+        rate_limiter=RateLimiter(store, config.rate_limits, utc_now),
+        alerts=Alerts(session.client("sns", config=AWS_CLIENT_CONFIG), config.alert_topic_arn),
+        secrets=secrets,
+        clock=utc_now,
+    )

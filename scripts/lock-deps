@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Compile exact, fully pinned requirement files for Python 3.13 (the Lambda runtime) with uv.
+# Tool caches stay inside the project (.cache/), never in the home directory.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib.sh
+source scripts/lib.sh
+
+use_project_caches
+
+uv pip compile --quiet --python-version "${PYTHON_VERSION}" \
+  --output-file backend/requirements.txt backend/requirements.in
+uv pip compile --quiet --python-version "${PYTHON_VERSION}" \
+  --output-file backend/requirements-dev.txt backend/requirements-dev.in
+
+echo "Locked backend/requirements.txt and backend/requirements-dev.txt"

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Create the local development environment: a Python 3.13 venv in backend/.venv with the pinned dev
+# requirements, and the Node tooling (ESLint, TypeScript for checkJs) in node_modules/.
+# Downloads stay inside the project (.cache/). Safe to re-run.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib.sh
+source scripts/lib.sh
+
+use_project_caches
+
+uv python install --quiet "${PYTHON_VERSION}"
+uv venv --quiet --allow-existing --python "${PYTHON_VERSION}" backend/.venv
+uv pip install --quiet --python backend/.venv/bin/python -r backend/requirements-dev.txt
+
+npm ci --silent --no-audit --no-fund
+
+echo "Ready: backend/.venv (Python ${PYTHON_VERSION}) and node_modules/. Run scripts/check."

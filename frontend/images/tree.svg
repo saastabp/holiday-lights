@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 40" width="32" height="40">
+  <title>Holiday lights</title>
+  <path d="M16 3 L20.5 10 L18 10 L24 17.5 L21 17.5 L27.5 25.5 L24 25.5 L29.5 33 L2.5 33 L8 25.5 L4.5 25.5 L11 17.5 L8 17.5 L14 10 L11.5 10 Z"
+        fill="#D9A02C" stroke="#1F3B4D" stroke-width="1.6" stroke-linejoin="round"/>
+  <rect x="13.5" y="33" width="5" height="5" rx="1" fill="#7A4A2A" stroke="#1F3B4D" stroke-width="1"/>
+  <circle cx="16" cy="3.6" r="2.6" fill="#FBF8F2" stroke="#1F3B4D" stroke-width="1"/>
+  <circle cx="13" cy="14" r="1.6" fill="#C2483A"/>
+  <circle cx="19.5" cy="21" r="1.6" fill="#C2483A"/>
+  <circle cx="11" cy="23" r="1.6" fill="#FBF8F2"/>
+  <circle cx="21.5" cy="29.5" r="1.6" fill="#FBF8F2"/>
+  <circle cx="9" cy="30" r="1.6" fill="#C2483A"/>
+  <circle cx="15.5" cy="27" r="1.6" fill="#C2483A"/>
+</svg>

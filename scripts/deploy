@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Full deploy of one stage: package the code, deploy the stack, publish the site, run the smoke tests.
+# Each step is safe to re-run.
+#
+# Usage: scripts/deploy <dev|prod>
+set -euo pipefail
+trap 'echo "✗ Deploy failed (exit $?) at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib.sh
+source scripts/lib.sh
+
+STAGE="${1:-}"
+require_stage "$STAGE"
+
+echo "==> [1/4] Packaging ..."
+# Capture first: a failure inside a here-string would slip past set -e.
+PACKAGED="$(scripts/package "$STAGE")"
+read -r PACKAGED_KEY PACKAGED_VERSION <<<"$PACKAGED"
+if [ -z "${PACKAGED_KEY:-}" ] || [ -z "${PACKAGED_VERSION:-}" ]; then
+  die "scripts/package printed no key and version (got '${PACKAGED}')"
+fi
+
+echo "==> [2/4] Deploying infrastructure ..."
+scripts/deploy-infra "$STAGE" "$PACKAGED_KEY" "$PACKAGED_VERSION"
+
+echo "==> [3/4] Publishing the site ..."
+scripts/deploy-web "$STAGE"
+
+echo "==> [4/4] Smoke tests ..."
+scripts/smoke "$STAGE"

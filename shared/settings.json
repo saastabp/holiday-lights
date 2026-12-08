@@ -1,0 +1,39 @@
+{
+  "region": {
+    "name": "Kauaʻi",
+    "center": { "lat": 22.063879, "lng": -159.507757 },
+    "zoom": 10,
+    "bounds": { "south": 21.75, "west": -160.3, "north": 22.3, "east": -159.25 },
+    "regionCode": "us",
+    "geocodeComponents": "country:US|administrative_area:HI"
+  },
+  "map": {
+    "colorScheme": "DARK",
+    "refreshSeconds": 60,
+    "panPaddingDegrees": 0.35
+  },
+  "season": {
+    "timezone": "Pacific/Honolulu",
+    "startMonth": 7,
+    "firstSeason": 2026
+  },
+  "limits": {
+    "noteMaxChars": 280,
+    "notesPerDisplay": 50,
+    "reportDetailsMaxChars": 500,
+    "addressMaxChars": 200,
+    "summaryMaxChars": 80,
+    "geocodeMaxCandidates": 5,
+    "photoContentType": "image/jpeg",
+    "photoMinBytes": 1024,
+    "photoMaxBytes": 5242880,
+    "photoMaxEdgePx": 2048,
+    "photosPerRequest": 3,
+    "approvedPhotosPerDisplay": 12,
+    "requestBodyMaxBytes": 8192,
+    "nearbyDuplicateMeters": 30
+  },
+  "reports": {
+    "reasons": ["my_home", "inappropriate", "wrong_location", "duplicate", "other"]
+  }
+}

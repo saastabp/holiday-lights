@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Run every static check and unit test (PLAN §13). Needs scripts/setup-dev to have run once.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib.sh
+source scripts/lib.sh
+
+use_project_caches
+BIN="backend/.venv/bin"
+[ -x "${BIN}/python" ] || die "backend/.venv is missing; run scripts/setup-dev first"
+[ -d node_modules ] || die "node_modules is missing; run scripts/setup-dev first"
+
+echo "==> ruff"
+(cd backend && ../"${BIN}"/ruff check .)
+echo "==> mypy --strict"
+(cd backend && ../"${BIN}"/mypy)
+echo "==> pytest"
+(cd backend && ../"${BIN}"/python -m pytest -p no:cacheprovider)
+echo "==> cfn-lint"
+"${BIN}/cfn-lint" infra/*.yaml
+echo "==> shellcheck"
+"${BIN}/shellcheck" -x scripts/lib.sh scripts/check scripts/deploy scripts/deploy-infra scripts/deploy-web \
+  scripts/dev-config scripts/lock-deps scripts/moderate scripts/package scripts/setup-dev scripts/smoke
+echo "==> eslint"
+npx --no-install eslint frontend
+echo "==> tsc (checkJs)"
+npx --no-install tsc -p frontend/jsconfig.json
+echo "==> node --test"
+node --test 'frontend/tests/*.test.js'
+
+echo "All checks passed."
