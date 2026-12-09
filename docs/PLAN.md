@@ -126,6 +126,9 @@ Browser ──HTTPS──> CloudFront ── security headers, www → apex redi
 EventBridge Scheduler (daily) ──> Lambda `geocode-refresh` ──> Geocoding API, DynamoDB
 ```
 
+The full AWS resource diagram, with every resource the templates create, is in
+[ARCHITECTURE.md](ARCHITECTURE.md) ([draw.io source](diagrams/system-overview.drawio)).
+
 Main choices:
 
 - One CloudFront distribution serves the page, the photos and the API: everything is on one origin (no CORS
