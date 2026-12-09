@@ -8,9 +8,31 @@
   <meta name="theme-color" content="#1B4332">
   <link rel="icon" href="/images/tree.svg" type="image/svg+xml">
   <link rel="preload" href="/fonts/lato-400.woff2" as="font" type="font/woff2" crossorigin>
+  <!-- Google Maps loads from here; open the connection while our own files download. -->
+  <link rel="preconnect" href="https://maps.googleapis.com">
   <link rel="stylesheet" href="/css/tokens.css">
   <link rel="stylesheet" href="/css/app.css">
   <script type="module" src="/js/app.js"></script>
+  <!-- Every module app.js imports, fetched at once; tests/modulepreload.test.js keeps this list in step. -->
+  <link rel="modulepreload" href="/js/add-display.js">
+  <link rel="modulepreload" href="/js/api.js">
+  <link rel="modulepreload" href="/js/config.js">
+  <link rel="modulepreload" href="/js/display-details.js">
+  <link rel="modulepreload" href="/js/dom.js">
+  <link rel="modulepreload" href="/js/format.js">
+  <link rel="modulepreload" href="/js/geo.js">
+  <link rel="modulepreload" href="/js/image-size.js">
+  <link rel="modulepreload" href="/js/info-panel.js">
+  <link rel="modulepreload" href="/js/links.js">
+  <link rel="modulepreload" href="/js/log.js">
+  <link rel="modulepreload" href="/js/map-view.js">
+  <link rel="modulepreload" href="/js/maps-loader.js">
+  <link rel="modulepreload" href="/js/photos.js">
+  <link rel="modulepreload" href="/js/polling.js">
+  <link rel="modulepreload" href="/js/report.js">
+  <link rel="modulepreload" href="/js/season.js">
+  <link rel="modulepreload" href="/js/text.js">
+  <link rel="modulepreload" href="/js/toast.js">
 </head>
 <body>
   <header class="topbar">

@@ -9,7 +9,7 @@ import { byId } from './dom.js';
 import { InfoPanel } from './info-panel.js';
 import { mediaUrl, pageUrlFor } from './links.js';
 import { log } from './log.js';
-import { importLibraries, loadMaps } from './maps-loader.js';
+import { importLibraries, loadMaps, loadPlaces } from './maps-loader.js';
 import { MapView } from './map-view.js';
 import { PhotoUploads } from './photos.js';
 import { ReportDialog } from './report.js';
@@ -73,7 +73,7 @@ async function main() {
     (placeId) => details.uploadsChanged(placeId),
   );
   const details = new DisplayDetailsView({
-    places: libs.places,
+    loadPlaces,
     noteMaxChars: limits.noteMaxChars,
     season: () => ({ season, isCurrent }),
     onClose: () => closeSelection(),
@@ -117,7 +117,7 @@ async function main() {
   const addButton = byId('add-button', HTMLButtonElement);
   if (isCurrent) {
     const addFlow = new AddFlow({
-      places: libs.places,
+      loadPlaces,
       settings,
       mapView,
       onAdded: (result, photos) => {

@@ -317,7 +317,7 @@ frontend/
     config.d.ts        committed types for config.js (checkJs); not published
     app.js             startup and wiring only
     api.js             fetch wrapper: JSON, timeouts, correlation IDs, error mapping
-    maps-loader.js     loads Maps JS with importLibrary (no inline script)
+    maps-loader.js     loads Maps JS with importLibrary (no inline script); Places only on first use
     map-view.js        map, markers, refresh
     add-display.js     add sheet: suggestions, location, confirm, note, photos
     display-details.js card and panel (§5.4)
@@ -329,7 +329,8 @@ frontend/
     dom.js             element builder; textContent only
     toast.js  log.js
   jsconfig.json        tsc checkJs settings
-  tests/               node:test unit tests for pure modules
+  tests/               node:test unit tests for pure modules, and a check that index.html's
+                       modulepreload list matches app.js's imports
 ```
 
 - `scripts/deploy-web` and `scripts/dev-config` write `config.js` from Secrets Manager (browser key, Map ID)
@@ -1150,8 +1151,10 @@ tokens and cost.
 
 - map, suggestions, the location permission prompt, the add flow, a photo from the camera, the card and
   panel;
-- Lighthouse mobile, aiming for 90+ on performance and accessibility. Run it from Chrome DevTools
-  (Lighthouse tab, Mobile) on the deployed site; the project doesn't install the Lighthouse CLI.
+- Lighthouse mobile, aiming for 90+ on performance and accessibility. Run it at pagespeed.web.dev on the
+  deployed site, two or three times, since scores move a few points between runs. A DevTools run on a local
+  machine goes through that machine's network and can score far lower (54 against PageSpeed's 88 on
+  2026-12-08). The project doesn't install the Lighthouse CLI.
 - Accessibility review (M2, against the code): labels, dialog names, keyboard paths and live regions were
   in place, and every text colour pair passed WCAG AA. The gold focus ring was 2.2:1 on cream, under the 3:1
   non-text minimum, so it became a two-tone ring. Rechecked for the Evergreen palette (2026-12-08, §5.6):
@@ -1198,7 +1201,9 @@ tokens and cost.
     paths;
   - checks: smoke tests on dev, then prod; a quick check on a phone.
 - **M2 — Right after launch:** *Status 2026-12-08: deployed to dev and prod; the refresh job ran by hand in
-  both. Lighthouse is still to run, from Chrome DevTools on the deployed site (§13).*
+  both. Lighthouse (PageSpeed Insights, §13) passed after adding the module preloads, the Maps preconnect
+  and Places loaded on first use: prod mobile 91 and 93 (88 before), desktop 98 and 97; dev mobile 91 and
+  95, desktop 97 and 98; accessibility 100 throughout.*
   - the geocode-refresh job. **Deadline:** it must be running within 25 days of the first prod entry, which
     is 2027-01-01 if launch is 2026-12-08;
   - the remaining alarms and metrics, the nearby-duplicate check, the block list and the full CLI;

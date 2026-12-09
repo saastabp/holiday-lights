@@ -52,7 +52,7 @@ function uploadSignature(upload, overdue) {
 
 /**
  * @typedef {object} DetailsOptions
- * @property {google.maps.PlacesLibrary} places
+ * @property {() => Promise<google.maps.PlacesLibrary>} loadPlaces Loads the Places library on first use.
  * @property {number} noteMaxChars
  * @property {() => {season: number, isCurrent: boolean}} season
  * @property {() => void} onClose Called when the visitor closes the card or panel.
@@ -193,7 +193,8 @@ export class DisplayDetailsView {
    */
   async loadAddress(placeId, token) {
     try {
-      const place = new this.options.places.Place({ id: placeId });
+      const places = await this.options.loadPlaces();
+      const place = new places.Place({ id: placeId });
       await place.fetchFields({ fields: ADDRESS_FIELDS });
       if (token === this.requestToken && place.formattedAddress) {
         this.panelTitle.textContent = place.formattedAddress;

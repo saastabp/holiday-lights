@@ -46,16 +46,24 @@ export function loadMaps(key, onAuthFailure) {
 }
 
 /**
- * Import the Maps libraries this app uses.
+ * Import the Maps libraries the map needs to draw. Places is not among them: it is the largest, and only
+ * the add sheet and the details panel use it, so it loads on first use (see loadPlaces).
  * @returns {Promise<{core: google.maps.CoreLibrary, maps: google.maps.MapsLibrary,
- *   marker: google.maps.MarkerLibrary, places: google.maps.PlacesLibrary}>}
+ *   marker: google.maps.MarkerLibrary}>}
  */
 export async function importLibraries() {
-  const [core, maps, marker, places] = await Promise.all([
+  const [core, maps, marker] = await Promise.all([
     google.maps.importLibrary('core'),
     google.maps.importLibrary('maps'),
     google.maps.importLibrary('marker'),
-    google.maps.importLibrary('places'),
   ]);
-  return { core, maps, marker, places };
+  return { core, maps, marker };
+}
+
+/**
+ * Load the Places library; after the first call it resolves at once. Call only after loadMaps resolves.
+ * @returns {Promise<google.maps.PlacesLibrary>}
+ */
+export function loadPlaces() {
+  return google.maps.importLibrary('places');
 }

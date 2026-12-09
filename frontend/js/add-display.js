@@ -26,7 +26,7 @@ const LANGUAGE = 'en';
 
 /**
  * @typedef {object} AddFlowOptions
- * @property {google.maps.PlacesLibrary} places
+ * @property {() => Promise<google.maps.PlacesLibrary>} loadPlaces Loads the Places library on first use.
  * @property {Settings} settings
  * @property {MapView} mapView
  * @property {(result: AddResult, photos: File[]) => void} onAdded Gets the photos to upload, if any.
@@ -97,7 +97,9 @@ export class AddFlow {
     this.photos.value = '';
     this.updateCounter();
     this.hideSuggestions();
-    this.sessionToken = new this.options.places.AutocompleteSessionToken();
+    // The first suggestions start a session. Load Places now, so it's ready by the time they've typed enough.
+    this.sessionToken = null;
+    this.options.loadPlaces().catch((error) => log.warn('Places failed to load', error));
     this.showStep('find');
     this.sheet.show();
     this.input.focus();
@@ -152,13 +154,15 @@ export class AddFlow {
   async loadSuggestions() {
     const text = normalizeText(this.input.value);
     const token = ++this.suggestToken;
-    if (text.length < MIN_SUGGEST_CHARS || !this.sessionToken) {
+    if (text.length < MIN_SUGGEST_CHARS) {
       this.hideSuggestions();
       return;
     }
     const { region } = this.options.settings;
     try {
-      const { suggestions } = await this.options.places.AutocompleteSuggestion.fetchAutocompleteSuggestions({
+      const places = await this.options.loadPlaces();
+      this.sessionToken ??= new places.AutocompleteSessionToken();
+      const { suggestions } = await places.AutocompleteSuggestion.fetchAutocompleteSuggestions({
         input: text,
         sessionToken: this.sessionToken,
         includedRegionCodes: [region.regionCode],
@@ -243,8 +247,8 @@ export class AddFlow {
   /** @param {string} placeId A suggestion the visitor picked. */
   async pickPlace(placeId) {
     this.hideSuggestions();
-    // A pick ends the autocomplete session; start a new one in case they go back.
-    this.sessionToken = new this.options.places.AutocompleteSessionToken();
+    // A pick ends the autocomplete session; if they go back, their next suggestions start a new one.
+    this.sessionToken = null;
     await this.lookup({ placeId }, 'Is this the place?');
   }
 
