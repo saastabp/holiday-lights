@@ -28,7 +28,7 @@
 
 :root {
   --color-brand: #1b4332;          /* forest: top bar, headings, labels, borders, outline buttons, focus outline */
-  --color-surface: #e9f3eb;        /* mint: cards, panels, sheets, dialogs; text on the top bar and toasts */
+  --color-surface: #d8ebdc;        /* mint: cards, panels, sheets, dialogs; text on the top bar and toasts */
   --color-text: #34443a;           /* ink: body text */
   --color-action: #b91c2e;         /* red: primary buttons, "+ Add lights", links */
   --color-action-hover: #8e1522;
@@ -39,7 +39,7 @@
   --color-line: rgb(27 67 50 / 18%);
   --color-backdrop: rgb(6 20 12 / 62%);
   --color-glow: rgb(217 160 44 / 70%);            /* gold glow around each tree */
-  --color-glow-selected: rgb(233 243 235 / 90%);  /* mint glow around the selected tree */
+  --color-glow-selected: color-mix(in srgb, var(--color-surface) 90%, transparent);  /* mint glow around the selected tree */
 
   /* The string of lights under the top bar: decoration only. */
   --bulb-red: #ff5a6a;
