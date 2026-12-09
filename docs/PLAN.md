@@ -403,13 +403,10 @@ All three share:
 - **Trigger:** the HTTP API routes in §6.
 - **Size:** 256 MB, 10 s timeout, reserved concurrency 20 (caps the cost of a flood), set by
   `apiReservedConcurrency` in the params file.
-  - *Status 2026-12-08:* the account's Lambda concurrency limit is 10, and Lambda always keeps 10
-    unreserved, so nothing can be reserved yet. Both stages deploy with `apiReservedConcurrency: 0` (the
-    template then leaves the reservation out). Until then the account limit of 10 is the cap, shared by
-    dev and prod.
-  - The fix is an increase to 1,000 through Service Quotas (code `L-B99A9384`). Once it's approved, set 20
-    in both params files and redeploy. The reserved concurrency of the other two Lambdas (§7.2,
-    §7.3) needs the same increase.
+  - *Status 2026-12-08:* the account's Lambda concurrency limit was raised from 10 to 1,000 through Service
+    Quotas (code `L-B99A9384`); Lambda always keeps 10 unreserved, so nothing could be reserved before.
+    Both stages now reserve 20 for `api`, 3 for the photo-processor (§7.2) and 1 for geocode-refresh
+    (§7.3), 24 each, which leaves 952 of the 1,000 unreserved.
 - **Environment:** `STAGE`, `APP_VERSION`, `TABLE_NAME`, `GOOGLE_SECRET_ID`, `APP_SECRET_ID`,
   `ALERT_TOPIC_ARN`, `METRICS_NAMESPACE`, `RATE_LIMITS` (JSON), `LOG_LEVEL`, and `MEDIA_BUCKET` from M3. Region, limits and
   season rules come from the packaged `shared/settings.json`.
@@ -599,8 +596,8 @@ tooltip (§5.4), and `thumbUrl` is that photo's thumbnail.
   - The schedule invokes asynchronously, and Lambda's own retries are off (`MaximumRetryAttempts: 0`): a
     retried run would repeat its Google calls. A failed run alarms, and the next day's run tries again.
   - To run it by hand (after a deploy, or to check a fix), see `infra/README.md`.
-- **Size:** 256 MB, 300 s timeout. Reserved concurrency 1 once the account's Lambda quota allows
-  (`refreshReservedConcurrency` in the params file); until then none, as for `api` (§7.1).
+- **Size:** 256 MB, 300 s timeout, reserved concurrency 1 (`refreshReservedConcurrency` in the params
+  file; §7.1).
 - **Environment:** `STAGE`, `TABLE_NAME`, `GOOGLE_SECRET_ID`, `ALERT_TOPIC_ARN`, `METRICS_NAMESPACE`,
   `MAX_COORD_AGE_DAYS` (25), `MAX_LOOKUPS_PER_RUN` (300), `LOG_LEVEL`. The two limits and the schedule are
   constants in the template's `Fixed` mapping; the first season comes from the packaged
@@ -986,8 +983,8 @@ scheduled job.
   - `api` function errors ≥1 in 5 minutes (a crash or timeout; handled errors are 5xx responses);
   - API 5xx ≥3 in 5 minutes;
   - any `geocode-refresh` error, and no successful refresh run for 26 hours (§7.3);
-  - any throttle of the `api` or `geocode-refresh` Lambda (likely while the account concurrency limit is 10,
-    §7.1);
+  - any throttle of the `api` or `geocode-refresh` Lambda, which means it reached its reserved concurrency
+    (§7.1);
   - `GoogleErrors` ≥5 in 15 minutes;
   - from M3: any processor error or throttle; `ScreeningErrors` ≥3 in an hour.
 
@@ -1185,8 +1182,8 @@ tokens and cost.
     `scripts/moderate`, and see it leave the map within a minute.*
   - *That test display (hidden) is the first prod entry, so the geocode-refresh job (M2) must be running by
     2027-01-01.*
-  - *Still to do: activate the `Project` and `Stage` cost allocation tags (within about 24 hours of the first
-    deploy), and set reserved concurrency once the Lambda quota increase is approved (§7.1).*
+  - *Done 2026-12-08: the `Project` and `Stage` cost allocation tags are active, with a backfill requested;
+    reserved concurrency is set in both stages now that the Lambda quota increase is approved (§7.1).*
   - stacks: `holiday-lights-artifacts`, `holiday-lights-dev`, then `holiday-lights-prod` with the apex and
     `www`: buckets, CloudFront with security headers and CSP, HTTP API, the `api` Lambda, table, SNS alerts,
     logging, the `api` error alarm and the AWS Budget;

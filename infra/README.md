@@ -30,7 +30,8 @@ environment). Keep those in step if the name ever changes.
   (`aws lambda get-account-settings --query 'AccountLimit.ConcurrentExecutions'`). Lambda always keeps 10
   unreserved, so with a limit of 10 set `apiReservedConcurrency`, `refreshReservedConcurrency` and
   `processorReservedConcurrency` to `0` (reserve nothing) until a Service Quotas increase is approved; then
-  set 20, 1 and 3 and redeploy. Both params files are at `0` for now.
+  set 20, 1 and 3 and redeploy. Both params files are at 20, 1 and 3; the account's limit in us-west-2 was
+  raised to 1,000 on 2026-12-08.
 
 ## After the first deploy
 
@@ -85,7 +86,7 @@ All email the alert topic. Per stage:
 |---|---|
 | `api-function-errors` | the `api` Lambda crashed or timed out |
 | `api-5xx` | 3 or more 5xx responses in 5 minutes |
-| `api-throttles` | the `api` Lambda was throttled (account concurrency limit) |
+| `api-throttles` | the `api` Lambda was throttled (it reached its reserved concurrency of 20) |
 | `google-errors` | 5 or more Geocoding failures in 15 minutes |
 | `refresh-errors` | a refresh run failed, left stale coordinates, or left displays over the per-run cap within 2 days of Google's 30-day limit; the log names the place IDs |
 | `refresh-throttles` | the refresh Lambda was throttled |
