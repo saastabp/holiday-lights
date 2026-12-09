@@ -1203,9 +1203,8 @@ tokens and cost.
     is 2027-01-01 if launch is 2026-12-08;
   - the remaining alarms and metrics, the nearby-duplicate check, the block list and the full CLI;
   - the remaining unit tests; Lighthouse and accessibility checks.
-- **M3 — Photos:** *Status 2026-12-08: workload identity is set up for both stages (§3.3).*
-  - *Built on branch `m3-photos` and passing `scripts/check`. Dev runs `screeningMode: claude`; prod is
-    deployed in `manual`, and `infra/params/prod.json` now says `claude`, waiting for the next deploy.*
+- **M3 — Photos:** *Status 2026-12-08: done. Deployed to dev and prod with `screeningMode: claude`
+  (Haiku 5.5, daily cap 500) and merged to `main`. Workload identity is set up for both stages (§3.3).*
   - *Side-by-side model run (§7.2) done with `scripts/compare-models` on 30 sample photos: Haiku 5.5 stays.*
   - *Checked on dev:*
     - *uploads from a desktop (a PNG, converted to JPEG in the browser), from an iPhone's camera, and an
@@ -1217,8 +1216,9 @@ tokens and cost.
     - *Claude through Workload Identity: STS token, token exchange and Haiku 5.5 (about 3 s, ~1,600
       input tokens). It rejected a photo of children with luggage and approved a decorated house with its
       own caption.*
-  - *Checked on prod: an upload held for review in `manual` mode and approved with `scripts/moderate`.*
-  - *Still to do: deploy prod with `claude` and send one test photo (paid, with the owner's yes).*
+  - *Checked on prod: an upload held for review in `manual` mode and approved with `scripts/moderate`;
+    after the `claude` deploy, a test photo approved by Haiku 5.5 through Workload Identity (about 2.7 s,
+    ~1,700 input tokens).*
   - presign route and the media bucket rules;
   - the Pillow layer and the processor, with the build target moved to `aarch64-manylinux_2_28` (§7.2);
   - Claude screening via Workload Identity (setup steps in §9), after the side-by-side model run (§7.2);
