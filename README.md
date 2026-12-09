@@ -13,10 +13,12 @@ contributors and agents are in [AGENTS.md](AGENTS.md).
 ```
 frontend/   Static site: index.html, css/, js/ (ES modules, no build step), tests/ (node:test)
 backend/    The api, photo-processor and geocode-refresh Lambdas (holiday_lights/), the owner CLI
-            (scripts/moderate.py), tests; requirements-layer.txt is the processor's Pillow layer
+            (scripts/moderate.py), the screening model comparison (scripts/compare_models.py), tests;
+            requirements-layer.txt is the processor's Pillow layer
 infra/      CloudFormation: artifacts.yaml, stack.yaml, params/<stage>.json
 shared/     settings.json (region, limits, season rule) and test cases both test suites run
-scripts/    setup-dev, check, package, deploy-infra, deploy-web, deploy, dev-config, smoke, moderate
+scripts/    setup-dev, check, package, deploy-infra, deploy-web, deploy, dev-config, smoke, moderate,
+            compare-models
 docs/       PLAN.md
 ```
 
@@ -75,3 +77,28 @@ scripts/moderate --stage prod delete display <placeId>         # with all its no
 scripts/moderate --stage prod block <clientHash> --reason "spam notes"   # refuse its writes
 scripts/moderate --stage prod blocks                   # list; unblock <clientHash> to undo
 ```
+
+## Checking the screening model
+
+`scripts/compare-models` sends a folder of your own sample photos through Haiku 5.5 (the production
+model) and Opus 5.5, using the production request and image processing, and reports where they disagree,
+with tokens and cost (PLAN §7.2). It runs on your machine with your Claude Console sign-in, not through
+either stack, and it touches no AWS resources.
+
+```bash
+ant auth login                         # once; choose the holiday-lights workspace (creates no API key)
+scripts/compare-models samples --out samples/results.json    # samples/ is gitignored
+```
+
+Sort the photos into subfolders named for the decision you expect, then a category: `approve_display`,
+`approve_people_background`, `review_people_main`, `reject_unusable` and so on. Each model is scored
+against the folder labels, overall and per folder, and the report lists every photo the models disagree
+on or either one gets wrong, including ones both get wrong. "Approved against your label" is the count
+that matters: those photos would have gone on the map. Photos directly in the sample folder, or in a
+subfolder whose name doesn't start with a decision, are only compared between the models; other files
+(a manifest, a zip) are skipped.
+
+Every photo is one paid call per model. The run shows the call count and an estimate (about $1 for 60
+photos at list prices) and asks before sending anything. JPEG, PNG and WebP are read; convert HEIC first.
+If Claude Code warns that its own `/login` is expiring or has ended, run `/login` before going on, or it can
+switch to this sign-in without asking and bill the conversation to the Console organization.

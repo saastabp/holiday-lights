@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Side-by-side screening run (backend/scripts/compare_models.py, PLAN §7.2). Examples:
+#   scripts/compare-models samples
+#   scripts/compare-models samples --out samples/results.json
+# Put photos in subfolders such as approve_display/, review_people_main/ or reject_unusable/ to score each
+# model against the decision you expect.
+# Sign in first with `ant auth login` (choose the holiday-lights workspace). Each photo is one paid call
+# per model; the run shows an estimate and asks before it starts.
+set -euo pipefail
+
+BACKEND="$(cd "$(dirname "$0")/../backend" && pwd)"
+[ -x "${BACKEND}/.venv/bin/python" ] || {
+  echo "✗ backend/.venv is missing; run scripts/setup-dev first" >&2
+  exit 1
+}
+# Run from where the owner stands (no cd), so a relative folder or --out path means what they expect.
+PYTHONPATH="${BACKEND}${PYTHONPATH:+:${PYTHONPATH}}" \
+  exec "${BACKEND}/.venv/bin/python" "${BACKEND}/scripts/compare_models.py" "$@"

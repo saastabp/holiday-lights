@@ -423,6 +423,7 @@ backend/
     routes/             displays.py, geocode.py, photos.py, reports.py, health.py, shapes.py (JSON shapes)
     handlers/           api.py, photo_processor.py, geocode_refresh.py (entry points only)
   scripts/moderate.py   owner CLI (§7.4)
+  scripts/compare_models.py   side-by-side screening model run (§7.2)
   tests/
   requirements.txt      exact pins
   requirements-dev.txt
@@ -482,14 +483,38 @@ shared/season-cases.json, text-cases.json   test cases both test suites run
     processor would before publishing.
 - **Screening (decided: Claude).** One Messages API call per photo, sending the 1024 px version, at effort
   `low`. Structured output: `{decision, reasons[], isHolidayDisplay, usable, peopleProminent, caption}`.
-  - **Model** (`SCREENING_MODEL`): `claude-haiku-5-5`, confirmed by a side-by-side run before it's relied on.
+  - **Model** (`SCREENING_MODEL`): `claude-haiku-5-5`, confirmed by the side-by-side run of 2026-12-08 (result
+    below).
     About 30 ordinary edge-case photos (a real display, not a display, too dark, blurry, people as the
-    subject, a sign with text) go through both Haiku 5.5 and Opus 5.5 in dev, for under $1 and only with the
-    owner's yes (§13). If Haiku makes the same call as Opus on every people and safety case, Haiku stays.
+    subject, a sign with text) go through both Haiku 5.5 and Opus 5.5, for under $1 and only with the
+    owner's yes (§13). `scripts/compare-models <folder>` runs it on the owner's machine with their Console
+    sign-in (`ant auth login`, no API key). Each photo is shrunk as the browser would, then put through
+    `process_photo` and `ClaudeScreener`, so only the model differs from production. The sample set
+    (in the gitignored `samples/`) is sorted into subfolders named for the expected decision and a
+    category (`approve_display`, `approve_people_background`, `approve_sign_text`, `reject_not_display`,
+    `reject_unusable`, `review_people_main`), and each model is scored against them, so a photo both
+    models get wrong still shows. The script prints each model's score overall (including approvals against
+    the label) and per folder, every photo where the models disagree or miss a label, a decision table,
+    and each model's tokens and cost. If Haiku makes the same call as Opus
+    on every people and safety case, Haiku stays.
     If not, `claude-opus-5-5` with `DAILY_SCREENING_CAP` at 150, which keeps its worst month inside the
     monthly credits (§9).
+  - **Result (2026-12-08): Haiku 5.5 stays.** 30 photos, 28 of them labeled; all from Wikimedia Commons,
+    so none from Kauaʻi. $0.30 for both models together.
+    - Haiku made the same call as Opus on every people case (4 with people as the subject, to review; 3
+      with people in the background, approved) and every non-display (5, rejected).
+    - Against the labels, Haiku scored 27 of 28 and Opus 24 of 28. Opus's three misses were its own
+      judgment: it held two snowy photos and one with a mainland road sign for review as probably not from
+      Kauaʻi, which the prompt doesn't ask for. No location rule was added, since Kauaʻi displays often
+      have decorative snow and snowmen.
+    - Both approved one photo labeled unusable: a dark street whose lights are clearly visible. The label
+      looks wrong.
+    - The set had no offensive content, so that side rests on the prompt's rules and on failing closed
+      (a refusal, an error or an unclear answer goes to review).
+    - Per photo: Haiku 1.6 s, Opus 2.4 s; both about 1,800 input and 140 output tokens.
   - Each call is about 2,000 input tokens (a 1024×768 image is 1,036; the prompt and schema about 700) and
-    150–600 output tokens (the JSON plus thinking, which effort `low` keeps short).
+    150–600 output tokens (the JSON plus thinking, which effort `low` keeps short). Measured on 2026-12-08:
+    about 1,800 and 140.
 
   It answers:
   - **Is it a holiday light display?** Not a display → reject.
@@ -769,6 +794,8 @@ Re-check the terms before each season.
   - `scripts/dev-config`: write `frontend/js/config.js` for local work against dev.
   - `scripts/smoke <stage>`: §13.
   - `scripts/moderate`: the owner CLI (§7.4).
+  - `scripts/compare-models <folder>`: the side-by-side screening model run (§7.2); asks before its paid
+    calls.
   - `scripts/setup-dev` (Python venv and Node tools), `scripts/check` (every static check and unit test),
     `scripts/lock-deps` (recompile the pinned requirement files). Tool caches stay in `.cache/`.
 - Deploys are run by hand by the owner; there is no CI deploy. CI can come later, for lint and tests only.
@@ -785,6 +812,8 @@ Re-check the terms before each season.
     - per 1,000 photos, about $0.30–0.50 on Haiku 5.5, or $11–20 on Opus 5.5;
     - a worst month at the daily cap of 500 (15,000 photos) is $4–8 on Haiku, but $165–300 on Opus, past
       the credits. That's why Opus would run with a cap of 150, about $90 at worst.
+    - measured in the side-by-side run (2026-12-08): about $0.25 per 1,000 photos on Haiku and $10 on Opus,
+      so Haiku's worst month is about $4.
 
 ## 10. Security
 
@@ -1049,8 +1078,9 @@ replaced by fakes passed in at the boundary; an injected clock; no real network 
 Tests that write data run in dev only and clean up with the CLI.
 
 **Live screening runs cost money.** Unit tests use a fake screener and never call Claude. The calls that do
-(the side-by-side model run in §7.2, and the end-to-end check in §9) run in dev only, each needs the owner's
-yes, even under an approval override, and each reports its tokens and cost.
+are the side-by-side model run in §7.2 (on the owner's machine, with sample photos only) and the end-to-end
+check in §9 (in dev). Each needs the owner's yes, even under an approval override, and each reports its
+tokens and cost.
 
 **Manual checks** on iPhone Safari and Android Chrome:
 
@@ -1109,7 +1139,8 @@ yes, even under an approval override, and each reports its tokens and cost.
   - the remaining unit tests; Lighthouse and accessibility checks.
 - **M3 — Photos:** *Status 2026-12-08: workload identity is set up for both stages (§3.3).*
   - *Built on branch `m3-photos` and passing `scripts/check`. Dev runs `screeningMode: claude`; prod is
-    deployed in `manual`.*
+    deployed in `manual`, and `infra/params/prod.json` now says `claude`, waiting for the next deploy.*
+  - *Side-by-side model run (§7.2) done with `scripts/compare-models` on 30 sample photos: Haiku 5.5 stays.*
   - *Checked on dev:*
     - *uploads from a desktop (a PNG, converted to JPEG in the browser), from an iPhone's camera, and an
       older iPhone library photo (HEIC);*
@@ -1121,9 +1152,7 @@ yes, even under an approval override, and each reports its tokens and cost.
       input tokens). It rejected a photo of children with luggage and approved a decorated house with its
       own caption.*
   - *Checked on prod: an upload held for review in `manual` mode and approved with `scripts/moderate`.*
-  - *Still to do:*
-    - *the side-by-side model run (§7.2);*
-    - *switch prod to `claude` and send one test photo (paid, with the owner's yes).*
+  - *Still to do: deploy prod with `claude` and send one test photo (paid, with the owner's yes).*
   - presign route and the media bucket rules;
   - the Pillow layer and the processor, with the build target moved to `aarch64-manylinux_2_28` (§7.2);
   - Claude screening via Workload Identity (setup steps in §9), after the side-by-side model run (§7.2);
