@@ -21,7 +21,7 @@ from holiday_lights.media import (
     ObjectMissingError,
     ObjectTooLargeError,
     PhotoKeys,
-    UploadKey,
+    PhotoRef,
     parse_upload_key,
     photo_keys,
 )
@@ -253,7 +253,7 @@ def _screen_and_act(ctx: ProcessorContext, season: int, photo: Photo, keys: Phot
     return _hold_for_review(ctx, season, photo, keys, result)
 
 
-def _process(ctx: ProcessorContext, upload: UploadKey) -> Outcome:
+def _process(ctx: ProcessorContext, upload: PhotoRef) -> Outcome:
     """Process one upload whose key is valid."""
     keys = photo_keys(upload.season, upload.place_id, upload.photo_id)
     photo = ctx.store.get_photo(upload.season, upload.place_id, upload.photo_id)

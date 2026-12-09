@@ -14,8 +14,6 @@ from holiday_lights.context import DashboardContext
 from holiday_lights.dashboard import (
     BAD_REQUEST_HTML,
     DESCRIPTION,
-    MAP_PLACE_PARAM,
-    MAP_SEASON_PARAM,
     MAX_NOTE_LINKS,
     MAX_ROWS,
     NO_DISPLAYS_HTML,
@@ -25,6 +23,7 @@ from holiday_lights.dashboard import (
 )
 from holiday_lights.media import MediaBucket, photo_keys
 from holiday_lights.obs import MS_PER_SECOND
+from holiday_lights.site_links import MAP_PLACE_PARAM, MAP_SEASON_PARAM
 from holiday_lights.store import (
     Coordinates,
     Display,

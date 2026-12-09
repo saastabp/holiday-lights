@@ -25,8 +25,8 @@ JPEG_SUFFIX = ".jpg"
 THUMB_SUFFIX = "-thumb.jpg"
 SEASON_DIGITS = 4
 UUID4_VERSION = 4
-# Parts of an upload key: uploads/<season>/<placeId>/<photoId>.jpg
-UPLOAD_KEY_PARTS = 4
+# Parts of a photo key: <prefix>/<season>/<placeId>/<file name>
+PHOTO_KEY_PARTS = 4
 # How long a browser has to start its upload (PLAN §8.2).
 PRESIGN_EXPIRES_SECONDS = 600
 # How long the owner's temporary link to a photo waiting for review works (moderate CLI, dashboard widget).
@@ -75,8 +75,8 @@ class PhotoKeys:
 
 
 @dataclass(frozen=True)
-class UploadKey:
-    """The parts of an upload key.
+class PhotoRef:
+    """The photo an upload key or a public photo path names.
 
     Parameters
     ----------
@@ -149,7 +149,28 @@ def _is_uuid4(value: str) -> bool:
     return parsed.version == UUID4_VERSION and str(parsed) == value
 
 
-def parse_upload_key(key: str) -> UploadKey | None:
+def _parse_photo_key(key: str, prefix: str, suffixes: tuple[str, ...]) -> PhotoRef | None:
+    """Read ``<prefix>/<season>/<placeId>/<photoId><suffix>`` exactly as this app writes it, else None."""
+    parts = key.split(KEY_SEPARATOR)
+    if len(parts) != PHOTO_KEY_PARTS or parts[0] != prefix:
+        return None
+    season, place_id, name = parts[1:]
+    # The longest suffix first: "-thumb.jpg" also ends with ".jpg".
+    suffix = next((s for s in sorted(suffixes, key=len, reverse=True) if name.endswith(s)), None)
+    if suffix is None:
+        return None
+    photo_id = name.removesuffix(suffix)
+    valid = (
+        len(season) == SEASON_DIGITS
+        and season.isascii()
+        and season.isdigit()
+        and PLACE_ID_PATTERN.fullmatch(place_id) is not None
+        and _is_uuid4(photo_id)
+    )
+    return PhotoRef(int(season), place_id, photo_id) if valid else None
+
+
+def parse_upload_key(key: str) -> PhotoRef | None:
     """Read an upload key, accepting only the exact layout the photo route issues.
 
     Parameters
@@ -159,8 +180,8 @@ def parse_upload_key(key: str) -> UploadKey | None:
 
     Returns
     -------
-    UploadKey or None
-        Its parts, or None if it is not an upload key this app made.
+    PhotoRef or None
+        The photo it names, or None if it is not an upload key this app made.
 
     Examples
     --------
@@ -169,20 +190,7 @@ def parse_upload_key(key: str) -> UploadKey | None:
     >>> parse_upload_key("uploads/2026/../x.jpg") is None
     True
     """
-    parts = key.split(KEY_SEPARATOR)
-    if len(parts) != UPLOAD_KEY_PARTS or parts[0] != UPLOADS_PREFIX:
-        return None
-    season, place_id, name = parts[1:]
-    photo_id = name.removesuffix(JPEG_SUFFIX)
-    valid = (
-        len(season) == SEASON_DIGITS
-        and season.isascii()
-        and season.isdigit()
-        and PLACE_ID_PATTERN.fullmatch(place_id) is not None
-        and name.endswith(JPEG_SUFFIX)
-        and _is_uuid4(photo_id)
-    )
-    return UploadKey(int(season), place_id, photo_id) if valid else None
+    return _parse_photo_key(key, UPLOADS_PREFIX, (JPEG_SUFFIX,))
 
 
 def public_path(key: str) -> str:
@@ -206,6 +214,32 @@ def public_path(key: str) -> str:
     if not key.startswith(f"{PHOTOS_PREFIX}{KEY_SEPARATOR}"):
         raise ValueError(f"{key} is not a published photo key")
     return f"{KEY_SEPARATOR}{key}"
+
+
+def parse_public_path(path: str) -> PhotoRef | None:
+    """Read the site path of a published photo or its thumbnail: the reverse of ``public_path``.
+
+    Parameters
+    ----------
+    path : str
+        A URL path as the site serves it, for example ``/photos/2026/<placeId>/<photoId>-thumb.jpg``.
+
+    Returns
+    -------
+    PhotoRef or None
+        The photo it names, or None if it is not the path of a photo this app published.
+
+    Examples
+    --------
+    >>> ref = parse_public_path("/photos/2026/ChIJabc123456/9f1c2c1e-8a39-4c1e-9a58-2f2b7d6b1e0a-thumb.jpg")
+    >>> (ref.season, ref.photo_id)
+    (2026, '9f1c2c1e-8a39-4c1e-9a58-2f2b7d6b1e0a')
+    >>> parse_public_path("/uploads/2026/ChIJabc123456/9f1c2c1e-8a39-4c1e-9a58-2f2b7d6b1e0a.jpg") is None
+    True
+    """
+    if not path.startswith(KEY_SEPARATOR):
+        return None
+    return _parse_photo_key(path.removeprefix(KEY_SEPARATOR), PHOTOS_PREFIX, (JPEG_SUFFIX, THUMB_SUFFIX))
 
 
 class MediaBucket:

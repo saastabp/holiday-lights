@@ -1,7 +1,9 @@
-"""The owner CLI against moto: reports, show, hide and unhide, delete, blocks, and photo review."""
+"""The owner CLI against moto: reports, show, recent and find, hide and unhide, delete, blocks, photo
+review and site links."""
 
 from __future__ import annotations
 
+import re
 import shlex
 import uuid
 from collections.abc import Callable, Sequence
@@ -13,6 +15,7 @@ import pytest
 
 from holiday_lights.media import MediaBucket, photo_keys
 from holiday_lights.store import (
+    AddNoteOutcome,
     AddPhotosOutcome,
     ApproveOutcome,
     Coordinates,
@@ -33,6 +36,9 @@ from tests.images import COMMENT, jpeg, opened, png
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
 SEASON = "2026"
 CLIENT = "0123456789abcdef0123456789abcdef"
+SITE = "https://dtest.cloudfront.net"
+MAP_LINK = f"{SITE}/?d={PLACE_ID}"
+OTHER_PLACE = "ChIJtestPlaceId0002"
 SCREENING = Screening("claude", "claude-haiku-5-5", "review", ("a person is prominent",))
 
 Cli = Callable[..., None]
@@ -53,9 +59,12 @@ def cdn() -> FakeCdn:
 
 
 @pytest.fixture
-def moderate(store: Store, media: MediaBucket, cdn: FakeCdn) -> Cli:
-    backends = Backends(store, media, cdn)
+def backends(store: Store, media: MediaBucket, cdn: FakeCdn) -> Backends:
+    return Backends(store, media, cdn, SITE)
 
+
+@pytest.fixture
+def moderate(backends: Backends) -> Cli:
     def call(*args: str) -> None:
         run(backends, ["--stage", "dev", "--season", SEASON, *args])
 
@@ -95,6 +104,16 @@ def _photo(store: Store, status: PhotoStatus, data: bytes | None = None) -> Phot
             expires_at=None,
         )
         s3.put_object(Bucket=MEDIA_BUCKET, Key=keys.review, Body=jpeg(gps=True) if data is None else data)
+    elif status is PhotoStatus.REJECTED:
+        assert store.close_photo(
+            2026,
+            photo,
+            from_status=PhotoStatus.PENDING,
+            to_status=PhotoStatus.REJECTED,
+            caption=None,
+            screening=SCREENING,
+            expires_at=int((NOW + timedelta(days=1)).timestamp()),
+        )
     current = store.get_photo(2026, PLACE_ID, photo_id)
     assert current is not None
     return current
@@ -317,3 +336,248 @@ def test_delete_display_removes_its_photo_files(store: Store, moderate: Cli, cdn
     assert cdn.batches == [["/" + keys.full, "/" + keys.thumb]]
     assert store.display_entry(2026, PLACE_ID) is None
     assert "1 notes and 2 photos" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- site links and printed commands
+
+
+def _photo_link(photo: Photo, thumb: bool = False) -> str:
+    keys = photo_keys(2026, photo.place_id, photo.photo_id)
+    return f"{SITE}/{keys.thumb if thumb else keys.full}"
+
+
+def _printed_commands(out: str) -> list[tuple[str, list[str]]]:
+    """Return each printed command line as (label, words after scripts/moderate)."""
+    commands = []
+    for line in out.splitlines():
+        label, _, rest = line.strip().partition(":")
+        if rest.strip().startswith("scripts/moderate "):
+            commands.append((label, shlex.split(rest)[1:]))
+    return commands
+
+
+def test_show_takes_a_map_or_photo_link(store: Store, moderate: Cli, capsys):
+    _add(store, "Big tree")
+    photo = _photo(store, PhotoStatus.APPROVED)
+    for link in (MAP_LINK, f"{MAP_LINK}&year=2026", _photo_link(photo), _photo_link(photo, thumb=True)):
+        moderate("show", link)
+        assert f"Display {PLACE_ID} (season 2026)" in capsys.readouterr().out
+
+
+def test_show_prints_links_and_commands_the_cli_accepts(store: Store, moderate: Cli, capsys):
+    note = _add(store, "Big tree")
+    assert note is not None
+    published = _photo(store, PhotoStatus.APPROVED)
+    held = _photo(store, PhotoStatus.REVIEW)
+    moderate("show", PLACE_ID)
+    out = capsys.readouterr().out
+    (map_line,) = [line for line in out.splitlines() if line.strip().startswith("map:")]
+    assert map_line.split(":", 1)[1].strip().startswith(MAP_LINK)
+    assert f"view:    {_photo_link(published)}" in out
+    review_key = photo_keys(2026, PLACE_ID, held.photo_id).review
+    assert f"https://{MEDIA_BUCKET}.s3.{REGION}.amazonaws.com/{review_key}?" in out
+
+    found: dict[tuple[str, ...], str] = {}
+    for label, words in _printed_commands(out):
+        args = build_parser().parse_args(words)
+        assert (args.stage, args.season, args.command) == ("dev", 2026, label)
+        found[tuple(words[4:])] = label
+    assert ("hide", "display", PLACE_ID) in found
+    assert ("delete", "display", PLACE_ID) in found
+    assert ("hide", "note", PLACE_ID, note.note_id) in found
+    assert ("delete", "note", PLACE_ID, note.note_id) in found
+    assert ("delete", "photo", PLACE_ID, published.photo_id) in found
+    assert ("approve", PLACE_ID, held.photo_id) in found
+    assert ("reject", PLACE_ID, held.photo_id) in found
+    assert ("approve", PLACE_ID, published.photo_id) not in found  # only a photo in review
+    assert ("block", CLIENT, "--reason", f"note {note.note_id} on {PLACE_ID}") in found
+
+    # Pasting a printed line does what it says, and `show` then offers the opposite.
+    (hide_note,) = [words[4:] for _, words in _printed_commands(out) if words[4:6] == ["hide", "note"]]
+    moderate(*hide_note)
+    assert store.display_entry(2026, PLACE_ID).visible_notes() == ()  # type: ignore[union-attr]
+    moderate("show", PLACE_ID)
+    unhide = [words[4:] for _, words in _printed_commands(capsys.readouterr().out) if words[4] == "unhide"]
+    assert unhide == [["unhide", "note", PLACE_ID, note.note_id]]
+
+
+def test_a_retired_display_is_shown_without_a_map_link_or_unhide(store: Store, moderate: Cli, capsys):
+    _add(store)
+    store.retire_display(2026, PLACE_ID, previous=NOW)
+    moderate("show", PLACE_ID)
+    out = capsys.readouterr().out
+    assert "map:" not in out
+    assert [words[4] for _, words in _printed_commands(out)] == ["delete", "block"]
+
+
+def test_links_stand_in_for_ids(store: Store, moderate: Cli, cdn: FakeCdn):
+    note = _add(store, "Big tree")
+    assert note is not None
+    moderate("hide", "note", MAP_LINK, note.note_id)
+    assert store.display_entry(2026, PLACE_ID).visible_notes() == ()  # type: ignore[union-attr]
+    moderate("hide", "display", f"https://www.{SITE.removeprefix('https://')}/?d={PLACE_ID}")
+    assert store.get_display(2026, PLACE_ID).status is Visibility.HIDDEN  # type: ignore[union-attr]
+    moderate("unhide", "display", MAP_LINK)
+    by_full, by_thumb = _photo(store, PhotoStatus.APPROVED), _photo(store, PhotoStatus.APPROVED)
+    moderate("delete", "photo", _photo_link(by_full), "--yes")
+    moderate("delete", "photo", _photo_link(by_thumb, thumb=True), "--yes")
+    for photo in (by_full, by_thumb):
+        assert store.get_photo(2026, PLACE_ID, photo.photo_id) is None
+    assert len(cdn.batches) == 2
+    assert object_keys() == []
+
+
+def test_a_link_sets_the_season_and_must_agree_with_season(store: Store, backends: Backends, capsys):
+    _add(store)
+    photo = _photo(store, PhotoStatus.APPROVED)
+    # No --season: the link's season is used, whatever today's season is.
+    run(backends, ["--stage", "dev", "show", _photo_link(photo)])
+    run(backends, ["--stage", "dev", "show", f"{MAP_LINK}&year=2026"])
+    assert capsys.readouterr().out.count(f"Display {PLACE_ID} (season 2026)") == 2
+    with pytest.raises(CliError, match="season 2026, but --season says 2027"):
+        run(backends, ["--stage", "dev", "--season", "2027", "show", _photo_link(photo)])
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("show", f"https://kauaiholidaylights.com/?d={PLACE_ID}"), "is not a link to"),
+        (("show", MAP_LINK.replace("https://", "http://")), "is not a link to"),
+        (("show", f"{SITE}/about?d={PLACE_ID}"), "neither a link to a display"),
+        (("show", f"{SITE}/?year=2026"), "neither a link to a display"),
+        (("show", "https://[broken"), "is not a link"),
+        (("delete", "photo", MAP_LINK), "photo link on its own"),
+    ],
+)
+def test_links_that_are_refused(store: Store, moderate: Cli, args: tuple[str, ...], message: str):
+    _add(store)
+    with pytest.raises(CliError, match=re.escape(message)):
+        moderate(*args)
+
+
+def test_a_photo_link_never_stands_for_a_display_or_note(store: Store, moderate: Cli):
+    note = _add(store, "Big tree")
+    assert note is not None
+    link = _photo_link(_photo(store, PhotoStatus.APPROVED))
+    with pytest.raises(CliError, match="a display needs a map link"):
+        moderate("delete", "display", link, "--yes")
+    with pytest.raises(CliError, match="a note needs a map link"):
+        moderate("hide", "note", link, note.note_id)
+    with pytest.raises(CliError, match="photo link on its own"):
+        moderate("delete", "photo", link, "extra", "--yes")
+    assert store.display_entry(2026, PLACE_ID) is not None
+
+
+# ---------------------------------------------------------------- recent and find
+
+
+def _other_display(store: Store) -> None:
+    coords = Coordinates(21.97, -159.37, NOW)
+    display = Display(OTHER_PLACE, coords, Visibility.VISIBLE, 0, 0, NOW, CLIENT)
+    assert store.create_display(2026, display, None)
+
+
+def _note_at(store: Store, place_id: str, text: str, when: datetime) -> Note:
+    note = Note(new_item_id(when), place_id, text, Visibility.VISIBLE, when, CLIENT)
+    assert store.add_note(2026, note, 100) is AddNoteOutcome.ADDED
+    return note
+
+
+def _listed(backends: Backends, capsys: pytest.CaptureFixture[str], *args: str) -> str:
+    """Run a command an hour after NOW and return what it printed."""
+    run(backends, ["--stage", "dev", "--season", SEASON, *args], now=NOW + timedelta(hours=1))
+    return capsys.readouterr().out
+
+
+def _headings(out: str) -> list[str]:
+    """Return the "<kind> <placeId> <id>" headings that recent and find printed, in order."""
+    return [line.split("  ")[0] for line in out.splitlines() if line.startswith(("note ", "photo "))]
+
+
+def test_recent_lists_the_last_days_across_displays_newest_first(store: Store, backends: Backends, capsys):
+    _add(store)
+    _other_display(store)
+    old = _note_at(store, PLACE_ID, "Lit since Thanksgiving", NOW - timedelta(days=10))
+    newer = _note_at(store, OTHER_PLACE, "Big tree", NOW - timedelta(days=1))
+    published = _photo(store, PhotoStatus.APPROVED)
+    pending = _photo(store, PhotoStatus.PENDING)
+    rejected = _photo(store, PhotoStatus.REJECTED)
+
+    out = _listed(backends, capsys, "recent")
+    assert "Season 2026: 1 notes and 1 photos added in the last 7 days, newest first." in out
+    assert _headings(out) == [f"photo {PLACE_ID} {published.photo_id}", f"note {OTHER_PLACE} {newer.note_id}"]
+
+    headings = _headings(_listed(backends, capsys, "recent", "--days", "30", "--all"))
+    assert set(headings[:3]) == {f"photo {PLACE_ID} {p.photo_id}" for p in (published, pending, rejected)}
+    assert headings[3:] == [f"note {OTHER_PLACE} {newer.note_id}", f"note {PLACE_ID} {old.note_id}"]
+
+
+def test_recent_prints_links_and_commands_the_cli_accepts(store: Store, backends: Backends, capsys):
+    note = _add(store, "Big tree")
+    assert note is not None
+    published = _photo(store, PhotoStatus.APPROVED)
+    out = _listed(backends, capsys, "recent")
+    (map_line,) = [line for line in out.splitlines() if line.strip().startswith("map:")]
+    assert map_line.split(":", 1)[1].strip().startswith(MAP_LINK)
+    assert f"view:    {_photo_link(published)}" in out
+    found = set()
+    for label, words in _printed_commands(out):
+        args = build_parser().parse_args(words)
+        assert (args.stage, args.season, args.command) == ("dev", 2026, label)
+        found.add(tuple(words[4:]))
+    assert ("hide", "note", PLACE_ID, note.note_id) in found
+    assert ("delete", "photo", PLACE_ID, published.photo_id) in found
+
+    # A note on a display that isn't on the map gets no map link.
+    _listed(backends, capsys, "hide", "display", PLACE_ID)
+    assert "map:" not in _listed(backends, capsys, "recent")
+
+
+@pytest.mark.parametrize("days", ["0", "-1", "two", "1.5"])
+def test_recent_days_is_a_whole_number_of_at_least_one(days: str):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--stage", "dev", "recent", "--days", days])
+    assert build_parser().parse_args(["--stage", "dev", "recent"]).days == 7
+
+
+def test_find_needs_every_word_ignores_case_and_includes_every_status(
+    store: Store, backends: Backends, capsys
+):
+    tree = _add(store, "Big TREE with reindeer")
+    assert tree is not None
+    _other_display(store)
+    roof = _note_at(store, OTHER_PLACE, "Reindeer on the roof", NOW - timedelta(days=40))
+    _listed(backends, capsys, "hide", "note", OTHER_PLACE, roof.note_id)
+    in_review = _photo(store, PhotoStatus.REVIEW)  # captioned "Suggested caption"
+    _photo(store, PhotoStatus.APPROVED)  # no caption
+
+    def find(*words: str) -> list[str]:
+        return _headings(_listed(backends, capsys, "find", *words))
+
+    out = _listed(backends, capsys, "find", "reindeer")
+    assert "Season 2026: 2 notes and 0 photos contain reindeer, newest first." in out
+    assert _headings(out) == [f"note {PLACE_ID} {tree.note_id}", f"note {OTHER_PLACE} {roof.note_id}"]
+    assert find("tree", "REINDEER") == [f"note {PLACE_ID} {tree.note_id}"]
+    assert find("big reindeer") == []
+    assert find("suggested") == [f"photo {PLACE_ID} {in_review.photo_id}"]
+    with pytest.raises(CliError, match="at least one word"):
+        find(" ")
+
+
+@pytest.mark.parametrize(
+    "words",
+    [("lihue",), ("LĪHUʻE",), ("kapaa",), ("Kapaʻa",), ("kapa‘a", "lihu'e"), ("Café",), ("cafe",)],
+)
+def test_find_ignores_the_okina_kahako_and_accents(
+    store: Store, backends: Backends, capsys, words: tuple[str, ...]
+):
+    note = _add(store, "Best lights between Līhuʻe and Kapa'a, near the CAFÉ")
+    assert note is not None
+    assert _headings(_listed(backends, capsys, "find", *words)) == [f"note {PLACE_ID} {note.note_id}"]
+
+
+@pytest.mark.parametrize("words", [("ʻ",), ("'", " ")])
+def test_find_needs_more_than_an_okina(store: Store, backends: Backends, capsys, words: tuple[str, ...]):
+    _add(store, "Big tree")
+    with pytest.raises(CliError, match="at least one word"):
+        _listed(backends, capsys, "find", *words)

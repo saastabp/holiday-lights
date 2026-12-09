@@ -18,10 +18,11 @@ from zoneinfo import ZoneInfo
 
 from holiday_lights.config import DashboardConfig
 from holiday_lights.context import DashboardContext
-from holiday_lights.media import REVIEW_LINK_SECONDS, photo_keys, public_path
+from holiday_lights.media import REVIEW_LINK_SECONDS
 from holiday_lights.obs import MS_PER_SECOND, logged_request, resolve_correlation_id
 from holiday_lights.season import season_for
-from holiday_lights.store import DisplayEntry, Photo, PhotoStatus, display_sk, note_sk, photo_sk, season_pk
+from holiday_lights.site_links import map_url, photo_view_url
+from holiday_lights.store import DisplayEntry, display_sk, note_sk, photo_sk, season_pk
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +41,6 @@ DYNAMODB_CONSOLE_URL = "https://{region}.console.aws.amazon.com/dynamodbv2/home"
 DYNAMODB_ITEM_VIEW = "edit-item"
 DYNAMODB_ITEM_MODE = "2"
 DYNAMODB_ITEM_ROUTE = "ROUTE_ITEM_EXPLORER"
-# The site's query parameters for a selected display and a past season (frontend/js/links.js pageUrlFor);
-# tests/test_dashboard.py checks they still match.
-MAP_PLACE_PARAM = "d"
-MAP_SEASON_PARAM = "year"
 HEADINGS = ("Added (Hawaiʻi)", "Display", "Status", "Notes", "Photos")
 LINK_SEPARATOR = " · "
 # What CloudWatch shows when it asks the function to describe itself.
@@ -147,61 +144,6 @@ def dynamodb_item_url(region: str, table: str, pk: str, sk: str) -> str:
     return f"{console}#{DYNAMODB_ITEM_VIEW}?{item}"
 
 
-def map_url(site_url: str, place_id: str, season: int, current_season: int) -> str:
-    """Return the site's link to a display, as the site's own share link builds it.
-
-    Parameters
-    ----------
-    site_url : str
-        The site's origin.
-    place_id : str
-        The display's place ID.
-    season : int
-        The display's season.
-    current_season : int
-        The season the site shows by default; any other is named in the link.
-
-    Returns
-    -------
-    str
-        The link.
-
-    Examples
-    --------
-    >>> map_url("https://example.com", "ChIJ1", 2026, 2027)
-    'https://example.com/?d=ChIJ1&year=2026'
-    """
-    query = {MAP_PLACE_PARAM: place_id}
-    if season != current_season:
-        query[MAP_SEASON_PARAM] = str(season)
-    return f"{site_url}/?{urlencode(query)}"
-
-
-def photo_url(ctx: DashboardContext, season: int, photo: Photo) -> str | None:
-    """Return where a photo can be seen: its public URL once approved, a temporary link while in review.
-
-    Parameters
-    ----------
-    ctx : DashboardContext
-        The widget's context.
-    season : int
-        The photo's season.
-    photo : Photo
-        The photo item.
-
-    Returns
-    -------
-    str or None
-        The link, or None for a pending or rejected photo, which has no file to show.
-    """
-    if photo.status is PhotoStatus.APPROVED:
-        return f"{ctx.config.site_url}{public_path(photo.full_key)}"
-    if photo.status is PhotoStatus.REVIEW:
-        review_key = photo_keys(season, photo.place_id, photo.photo_id).review
-        return ctx.media.presigned_get(review_key, REVIEW_LINK_SECONDS)
-    return None
-
-
 def _link(url: str, text: str) -> str:
     """Return an escaped link that opens in a new tab."""
     return f'<a href="{html.escape(url)}" target="_blank" rel="noopener noreferrer">{html.escape(text)}</a>'
@@ -229,7 +171,7 @@ def _cells(ctx: DashboardContext, season: int, current_season: int, entry: Displ
     photos = []
     for photo in entry.photos:
         links = [_item_link(config, season, photo_sk(photo.place_id, photo.photo_id), "row")]
-        url = photo_url(ctx, season, photo)
+        url = photo_view_url(config.site_url, ctx.media, season, photo)
         if url is not None:
             links.append(_link(url, "photo"))
         photos.append(f"{html.escape(photo.status)} {LINK_SEPARATOR.join(links)}")

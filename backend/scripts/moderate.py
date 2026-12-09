@@ -4,7 +4,11 @@ Run it through ``scripts/moderate`` from the repository root, for example::
 
     scripts/moderate --stage prod reports
     scripts/moderate --stage prod show <placeId>
+    scripts/moderate --stage prod show 'https://kauaiholidaylights.com/?d=<placeId>'
+    scripts/moderate --stage prod delete photo 'https://kauaiholidaylights.com/photos/<…>/<photoId>.jpg'
     scripts/moderate --stage prod hide note <placeId> <noteId>
+    scripts/moderate --stage prod recent --days 30
+    scripts/moderate --stage prod find reindeer
     scripts/moderate --stage prod photos
     scripts/moderate --stage prod approve <placeId> <photoId> --caption "Rooftop reindeer"
     scripts/moderate --stage prod delete display <placeId>
@@ -19,6 +23,7 @@ import logging
 import re
 import shlex
 import sys
+import unicodedata
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -31,7 +36,6 @@ import boto3
 from holiday_lights.config import load_shared_settings
 from holiday_lights.images import ImageRejectedError, process_photo
 from holiday_lights.media import (
-    REVIEW_LINK_SECONDS,
     S3_CLIENT_CONFIG,
     MediaBucket,
     ObjectMissingError,
@@ -43,10 +47,13 @@ from holiday_lights.photo_publish import publish_photo
 from holiday_lights.rate_limit import CLIENT_HASH_HEX_CHARS
 from holiday_lights.screening import CAPTION_MAX_CHARS
 from holiday_lights.season import season_for
+from holiday_lights.site_links import MAP_PLACE_PARAM, SiteLinkError, SiteTarget, parse_site_link
 from holiday_lights.store import (
     REJECTED_PHOTO_KEEP_DAYS,
     ApproveOutcome,
     Block,
+    Display,
+    Note,
     Photo,
     PhotoStatus,
     Store,
@@ -56,6 +63,7 @@ from holiday_lights.store import (
     note_sk,
 )
 from holiday_lights.validation import normalize_text
+from scripts.moderate_listing import DISPLAY, NOTE, PHOTO, Listing, Post
 
 if TYPE_CHECKING:
     from mypy_boto3_cloudfront import CloudFrontClient
@@ -68,16 +76,24 @@ DEFAULT_PROFILE = "living"
 TABLE_OUTPUT = "TableName"
 MEDIA_BUCKET_OUTPUT = "MediaBucketName"
 DISTRIBUTION_OUTPUT = "DistributionId"
+SITE_URL_OUTPUT = "SiteUrl"
+STACK_OUTPUTS = (TABLE_OUTPUT, MEDIA_BUCKET_OUTPUT, DISTRIBUTION_OUTPUT, SITE_URL_OUTPUT)
 STAGES = ("dev", "prod")
-DISPLAY = "display"
-NOTE = "note"
-PHOTO = "photo"
 HIDE_TARGETS = (DISPLAY, NOTE)
 DELETE_TARGETS = (DISPLAY, NOTE, PHOTO)
+# Commands whose first ID may be a link copied from the site, besides `show`.
+LINKED_ID_COMMANDS = ("hide", "unhide", "delete")
+# An argument holding this is a link, not an ID (place, note and photo IDs never contain it).
+LINK_MARK = "://"
+# `recent` looks back a week unless --days says otherwise.
+RECENT_DEFAULT_DAYS = 7
+# Photos `recent` leaves out unless --all: not processed yet, or refused by screening and about to expire.
+RECENT_SKIPPED_PHOTO_STATUSES = frozenset({PhotoStatus.PENDING, PhotoStatus.REJECTED})
+# The ʻokina and the marks typed in its place. `find` ignores them, as it ignores case and the kahakō, so
+# "kapaa" finds "Kapaʻa" and "Kapa'a".
+OKINA_MARKS = frozenset("ʻʼ‘’'`")
 CLIENT_HASH_PATTERN = re.compile(rf"[0-9a-f]{{{CLIENT_HASH_HEX_CHARS}}}")
 CONFIRM_ANSWERS = ("y", "yes")
-# How the owner runs this CLI from the repository root; used in the commands it prints.
-SCRIPT = "scripts/moderate"
 # A note's or photo's key needs the display's place ID and its own ID.
 CHILD_ID_ARGS = 2
 
@@ -134,7 +150,7 @@ class CloudFrontInvalidator:
 
 @dataclass(frozen=True)
 class Backends:
-    """What the commands work on: the stage's table, media bucket and CDN (moto and a fake in tests).
+    """What the commands work on: the stage's table, media bucket, CDN and site (moto and fakes in tests).
 
     Parameters
     ----------
@@ -144,11 +160,14 @@ class Backends:
         The media bucket.
     cdn : PathInvalidator
         Removes deleted photos from CloudFront's cache.
+    site_url : str
+        The stage's site origin: links pasted in place of IDs must be to it, and printed links point at it.
     """
 
     store: Store
     media: MediaBucket
     cdn: PathInvalidator
+    site_url: str
 
 
 def _out(line: str) -> None:
@@ -169,7 +188,7 @@ def _stage_params(stage: str) -> dict[str, object]:
 
 
 def _connect(stage: str, profile: str) -> Backends:
-    """Find the stage's table, media bucket and distribution from its stack outputs."""
+    """Find the stage's table, media bucket, distribution and site from its stack outputs."""
     params = _stage_params(stage)
     region = params.get("awsRegion")
     stack = params.get("stackName")
@@ -178,7 +197,7 @@ def _connect(stage: str, profile: str) -> Backends:
     session = boto3.session.Session(profile_name=profile, region_name=region)
     stacks = session.client("cloudformation").describe_stacks(StackName=stack)["Stacks"]
     outputs = {o.get("OutputKey"): o.get("OutputValue") for o in stacks[0].get("Outputs", [])}
-    names = {key: outputs.get(key) for key in (TABLE_OUTPUT, MEDIA_BUCKET_OUTPUT, DISTRIBUTION_OUTPUT)}
+    names = {key: outputs.get(key) for key in STACK_OUTPUTS}
     missing = [key for key, value in names.items() if not value]
     if missing:
         raise CliError(f"stack {stack} has no {', '.join(missing)} output; deploy it first")
@@ -186,13 +205,63 @@ def _connect(stage: str, profile: str) -> Backends:
         store=Store(session.client("dynamodb"), str(names[TABLE_OUTPUT])),
         media=MediaBucket(session.client("s3", config=S3_CLIENT_CONFIG), str(names[MEDIA_BUCKET_OUTPUT])),
         cdn=CloudFrontInvalidator(session.client("cloudfront"), str(names[DISTRIBUTION_OUTPUT])),
+        site_url=str(names[SITE_URL_OUTPUT]),
     )
 
 
-def _current_season() -> int:
-    """Return the current season from the shared settings."""
+def _current_season(now: datetime) -> int:
+    """Return the season at a time, by the shared settings' season rule."""
     season = load_shared_settings().season
-    return season_for(datetime.now(UTC), season.timezone, season.start_month)
+    return season_for(now, season.timezone, season.start_month)
+
+
+def _is_link(value: str) -> bool:
+    """Return whether an argument is a link rather than an ID."""
+    return LINK_MARK in value
+
+
+def _parse_link(value: str, site_url: str) -> SiteTarget:
+    """Read a link copied from the stage's site, or raise CliError."""
+    try:
+        return parse_site_link(value, site_url)
+    except SiteLinkError as exc:
+        raise CliError(str(exc)) from exc
+
+
+def _resolve_link(args: argparse.Namespace, site_url: str) -> tuple[argparse.Namespace, int | None]:
+    """Replace a site link among the arguments with the IDs it names, and return the season it names.
+
+    ``show`` takes a map or a photo link. ``hide``, ``unhide`` and ``delete`` of a display or note take a map
+    link in place of the place ID; ``delete photo`` takes a photo link on its own. A photo link where a
+    display is meant is refused, so pasting the wrong link can't delete a whole display.
+    """
+    if args.command == "show":
+        if not _is_link(args.place_id):
+            return args, None
+        target = _parse_link(args.place_id, site_url)
+        return argparse.Namespace(**(vars(args) | {"place_id": target.place_id})), target.season
+    if args.command not in LINKED_ID_COMMANDS or not _is_link(args.ids[0]):
+        return args, None
+    target = _parse_link(args.ids[0], site_url)
+    if args.target == PHOTO:
+        if target.photo_id is None or len(args.ids) != 1:
+            raise CliError("delete photo takes a photo link on its own, or <placeId> <photoId>")
+        ids = [target.place_id, target.photo_id]
+    elif target.photo_id is not None:
+        map_shape = f"…/?{MAP_PLACE_PARAM}=<placeId>"
+        raise CliError(f"that is a photo link; a {args.target} needs a map link ({map_shape}) or place ID")
+    else:
+        ids = [target.place_id, *args.ids[1:]]
+    return argparse.Namespace(**(vars(args) | {"ids": ids})), target.season
+
+
+def _season(explicit: int | None, from_link: int | None, current: int) -> int:
+    """Return the season to act on: the link's, else ``--season``, else the current one."""
+    if from_link is None:
+        return explicit if explicit is not None else current
+    if explicit is not None and explicit != from_link:
+        raise CliError(f"the link is for season {from_link}, but --season says {explicit}")
+    return from_link
 
 
 def _check_ids(target: str, ids: Sequence[str]) -> None:
@@ -304,15 +373,18 @@ def resolve_report(store: Store, season: int, report_id: str) -> None:
     _out(f"Report {report_id} resolved.")
 
 
-def show_display(store: Store, season: int, place_id: str) -> None:
+def show_display(store: Store, listing: Listing, place_id: str) -> None:
     """Print a display with all its notes and photos, hidden and unapproved ones included, and their authors.
+
+    Under the display and each note and photo come its links and the commands that apply to it, ready to
+    paste.
 
     Parameters
     ----------
     store : Store
         Table access.
-    season : int
-        Season year.
+    listing : Listing
+        Prints for the stage and season.
     place_id : str
         The display's place ID.
 
@@ -321,64 +393,119 @@ def show_display(store: Store, season: int, place_id: str) -> None:
     CliError
         If there is no such display.
     """
-    entry = store.display_entry(season, place_id)
+    entry = store.display_entry(listing.season, place_id)
     if entry is None:
-        raise CliError(f"no display {place_id} in season {season}")
-    display = entry.display
-    coords = (
-        f"{display.coords.lat},{display.coords.lng} (fetched {iso_utc(display.coords.geocoded_at)})"
-        if display.coords is not None
-        else "none (Google retired the place ID)"
-    )
-    _out(f"Display {place_id} (season {season})")
-    _out(f"    status={display.status}  notes={display.note_count}  photos={display.photo_count}")
-    _out(f"    coordinates={coords}")
-    _out(f"    added={iso_utc(display.created_at)}  by={display.client_hash}")
-    for note in entry.notes:
-        _out(f"  note {note.note_id}  {note.status:<7} {iso_utc(note.created_at)}  by={note.client_hash}")
-        _out(f"    {note.text}")
-    for photo in entry.photos:
-        added = iso_utc(photo.created_at)
-        _out(f"  photo {photo.photo_id}  {photo.status:<8} {added}  by={photo.client_hash}")
-        if photo.caption:
-            _out(f"    {photo.caption}")
+        raise CliError(f"no display {place_id} in season {listing.season}")
+    listing.display_entry(entry)
 
 
-def _command(stage: str, season: int, *words: str) -> str:
-    """Return a ready-to-paste command line for this CLI."""
-    return shlex.join([SCRIPT, "--stage", stage, "--season", str(season), *words])
-
-
-def list_review_photos(backends: Backends, stage: str, season: int) -> None:
-    """Print the photos waiting for review, each with a temporary link and the commands to decide it.
+def list_review_photos(store: Store, listing: Listing) -> None:
+    """Print the photos waiting for review, each with a temporary link and the commands that apply to it.
 
     Parameters
     ----------
-    backends : Backends
-        Table and media bucket.
-    stage : str
-        The stage, for the printed commands.
-    season : int
-        Season year.
+    store : Store
+        Table access.
+    listing : Listing
+        Prints for the stage and season.
     """
-    photos = backends.store.photos_with_status(season, PhotoStatus.REVIEW)
+    photos = store.photos_with_status(listing.season, PhotoStatus.REVIEW)
     if not photos:
-        _out(f"No photos waiting for review in season {season}.")
+        _out(f"No photos waiting for review in season {listing.season}.")
         return
     _out('Add --caption "…" to approve with your own caption; otherwise the suggested one, if any, is used.')
     for photo in photos:
-        keys = photo_keys(season, photo.place_id, photo.photo_id)
-        screening = photo.screening
-        _out(f"{photo.place_id} {photo.photo_id}  {iso_utc(photo.created_at)}  by={photo.client_hash}")
-        if screening is not None:
-            model = f" ({screening.model})" if screening.model else ""
-            reasons = "; ".join(screening.reasons)
-            _out(f"    screening: {screening.mode}{model} said {screening.decision}: {reasons}")
-        if photo.caption:
-            _out(f"    suggested caption: {photo.caption}")
-        _out(f"    view: {backends.media.presigned_get(keys.review, REVIEW_LINK_SECONDS)}")
-        _out(f"    approve: {_command(stage, season, 'approve', photo.place_id, photo.photo_id)}")
-        _out(f"    reject:  {_command(stage, season, 'reject', photo.place_id, photo.photo_id)}")
+        listing.review_photo(photo)
+
+
+def _season_posts(store: Store, season: int) -> list[tuple[Display, Post]]:
+    """Return every note and photo of a season, each with its display, newest first."""
+    posts: list[tuple[Display, Post]] = []
+    for entry in store.season_entries(season):
+        posts.extend((entry.display, note) for note in entry.notes)
+        posts.extend((entry.display, photo) for photo in entry.photos)
+    return sorted(posts, key=lambda pair: pair[1].created_at, reverse=True)
+
+
+def _counted(posts: Sequence[tuple[Display, Post]]) -> str:
+    """Return how many notes and photos there are, in words."""
+    notes = sum(1 for _, post in posts if isinstance(post, Note))
+    return f"{notes} notes and {len(posts) - notes} photos"
+
+
+def _listed_without_all(post: Post) -> bool:
+    """Return whether ``recent`` lists a note or photo when ``--all`` isn't given."""
+    return isinstance(post, Note) or post.status not in RECENT_SKIPPED_PHOTO_STATUSES
+
+
+def list_recent(store: Store, listing: Listing, days: int, include_all: bool, now: datetime) -> None:
+    """Print the notes and photos added in the last days, newest first, with their links and commands.
+
+    Notes are listed whether shown or hidden; photos still being processed or rejected by screening only
+    with ``include_all``.
+
+    Parameters
+    ----------
+    store : Store
+        Table access.
+    listing : Listing
+        Prints for the stage and season; only that season's notes and photos are looked at.
+    days : int
+        How many days back to look.
+    include_all : bool
+        Also list pending and rejected photos.
+    now : datetime
+        The current time.
+    """
+    since = now - timedelta(days=days)
+    posts = [
+        (display, post)
+        for display, post in _season_posts(store, listing.season)
+        if post.created_at >= since and (include_all or _listed_without_all(post))
+    ]
+    _out(f"Season {listing.season}: {_counted(posts)} added in the last {days} days, newest first.")
+    listing.posts(posts)
+
+
+def _search_form(text: str) -> str:
+    """Return text as ``find`` compares it: case folded, without accents, kahakō or ʻokina."""
+    decomposed = unicodedata.normalize("NFKD", normalize_text(text).casefold())
+    return "".join(char for char in decomposed if not unicodedata.combining(char) and char not in OKINA_MARKS)
+
+
+def _has_every(post: Post, terms: Sequence[str]) -> bool:
+    """Return whether a note's text or a photo's caption contains every search term."""
+    text = _search_form(post.text if isinstance(post, Note) else post.caption or "")
+    return all(term in text for term in terms)
+
+
+def find_posts(store: Store, listing: Listing, words: Sequence[str]) -> None:
+    """Print the season's notes and photos whose text or caption has every word, newest first.
+
+    Case, accents, the kahakō and the ʻokina are ignored, so ``kapaa`` finds "Kapaʻa" and ``lihue`` finds
+    "Līhuʻe". Every status is included: hidden notes, and photos in review with the caption Claude
+    suggested.
+
+    Parameters
+    ----------
+    store : Store
+        Table access.
+    listing : Listing
+        Prints for the stage and season; only that season's notes and photos are looked at.
+    words : Sequence of str
+        What to look for. Each must appear somewhere in the text; a quoted phrase must appear as given.
+
+    Raises
+    ------
+    CliError
+        If every word is blank once case, accents and ʻokina are set aside.
+    """
+    terms = [term for term in (_search_form(word) for word in words) if term]
+    if not terms:
+        raise CliError("give at least one word to look for")
+    posts = [pair for pair in _season_posts(store, listing.season) if _has_every(pair[1], terms)]
+    _out(f"Season {listing.season}: {_counted(posts)} contain {shlex.join(words)}, newest first.")
+    listing.posts(posts)
 
 
 def _caption(value: str | None, fallback: str | None) -> str | None:
@@ -644,6 +771,14 @@ def list_blocks(store: Store) -> None:
 # ---------------------------------------------------------------- command line
 
 
+def _days(value: str) -> int:
+    """Read ``--days``: a whole number of days, at least 1 (argparse reports a ValueError as invalid)."""
+    days = int(value)
+    if days < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return days
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the command-line parser.
 
@@ -661,11 +796,29 @@ def build_parser() -> argparse.ArgumentParser:
     reports = commands.add_parser("reports", help="list open reports")
     reports.add_argument("--all", action="store_true", help="include resolved reports")
     commands.add_parser("resolve", help="mark a report as dealt with").add_argument("report_id")
-    commands.add_parser("show", help="show a display with all its notes and photos").add_argument("place_id")
+    show = commands.add_parser(
+        "show", help="show a display with all its notes and photos, and the commands for each"
+    )
+    show.add_argument("place_id", help="a place ID, or a map or photo link copied from the site")
     for name in ("hide", "unhide"):
         command = commands.add_parser(name, help=f"{name} a display or a note")
         command.add_argument("target", choices=HIDE_TARGETS)
-        command.add_argument("ids", nargs="+", help="<placeId> for a display; <placeId> <noteId> for a note")
+        command.add_argument(
+            "ids",
+            nargs="+",
+            help="<placeId> for a display; <placeId> <noteId> for a note. The place ID may be a map link.",
+        )
+    recent = commands.add_parser(
+        "recent", help="list the notes and photos added lately, newest first, and the commands for each"
+    )
+    recent.add_argument(
+        "--days", type=_days, default=RECENT_DEFAULT_DAYS, help="how many days back (default: %(default)s)"
+    )
+    recent.add_argument("--all", action="store_true", help="include photos being processed or rejected")
+    find = commands.add_parser(
+        "find", help="list the notes and photo captions that contain words, and the commands for each"
+    )
+    find.add_argument("words", nargs="+", help="each must appear (case is ignored); quote a phrase")
     commands.add_parser("photos", help="list photos waiting for review, with links to look at them")
     approve = commands.add_parser("approve", help="publish a photo that is waiting for review")
     approve.add_argument("place_id")
@@ -679,7 +832,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     delete.add_argument("target", choices=DELETE_TARGETS)
     delete.add_argument(
-        "ids", nargs="+", help="<placeId> for a display; <placeId> <noteId> or <placeId> <photoId> otherwise"
+        "ids",
+        nargs="+",
+        help=(
+            "<placeId> for a display; <placeId> <noteId> or <placeId> <photoId> otherwise. The place ID "
+            "may be a map link, and a photo may be given as its link alone."
+        ),
     )
     delete.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     block = commands.add_parser("block", help="refuse every write from a client hash")
@@ -690,42 +848,55 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _commands(args: argparse.Namespace, season: int) -> Mapping[str, Callable[[Backends], None]]:
-    """Map each command name to what it does with the parsed arguments."""
+def _commands(
+    args: argparse.Namespace, listing: Listing, now: datetime
+) -> Mapping[str, Callable[[Backends], None]]:
+    """Map each command name to what it does with the parsed arguments, in the listing's season."""
+    season = listing.season
     return {
         "reports": lambda b: list_reports(b.store, season, args.all),
         "resolve": lambda b: resolve_report(b.store, season, args.report_id),
-        "show": lambda b: show_display(b.store, season, args.place_id),
+        "show": lambda b: show_display(b.store, listing, args.place_id),
         "hide": lambda b: set_visibility(b.store, season, args.target, args.ids, Visibility.HIDDEN),
         "unhide": lambda b: set_visibility(b.store, season, args.target, args.ids, Visibility.VISIBLE),
-        "photos": lambda b: list_review_photos(b, args.stage, season),
+        "recent": lambda b: list_recent(b.store, listing, args.days, args.all, now),
+        "find": lambda b: find_posts(b.store, listing, args.words),
+        "photos": lambda b: list_review_photos(b.store, listing),
         "approve": lambda b: approve_photo(b, season, args.place_id, args.photo_id, args.caption),
-        "reject": lambda b: reject_photo(b, season, args.place_id, args.photo_id, datetime.now(UTC)),
+        "reject": lambda b: reject_photo(b, season, args.place_id, args.photo_id, now),
         "delete": lambda b: delete_item(b, season, args.target, args.ids, args.yes),
-        "block": lambda b: block_client(b.store, args.client_hash, args.reason, datetime.now(UTC)),
+        "block": lambda b: block_client(b.store, args.client_hash, args.reason, now),
         "unblock": lambda b: unblock_client(b.store, args.client_hash),
         "blocks": lambda b: list_blocks(b.store),
     }
 
 
-def run(backends: Backends, argv: Sequence[str]) -> None:
+def run(backends: Backends, argv: Sequence[str], now: datetime | None = None) -> None:
     """Parse arguments and run one command.
+
+    A link copied from the site may stand in for IDs (``_resolve_link``); the season it names is used, and
+    contradicting it with ``--season`` is an error.
 
     Parameters
     ----------
     backends : Backends
-        The stage's table, media bucket and CDN (or test doubles).
+        The stage's table, media bucket, CDN and site (or test doubles).
     argv : Sequence of str
         Arguments, ``--stage`` included.
+    now : datetime or None, optional
+        The time to act at; the clock's if not given (tests fix it).
 
     Raises
     ------
     CliError
-        If the command fails in an expected way.
+        If the command fails in an expected way, or a link is not one of the stage's site links.
     """
-    args = build_parser().parse_args(argv)
-    season = args.season or _current_season()
-    _commands(args, season)[args.command](backends)
+    at = now if now is not None else datetime.now(UTC)
+    args, link_season = _resolve_link(build_parser().parse_args(argv), backends.site_url)
+    current = _current_season(at)
+    season = _season(args.season, link_season, current)
+    listing = Listing(args.stage, season, current, backends.site_url, backends.media, _out)
+    _commands(args, listing, at)[args.command](backends)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

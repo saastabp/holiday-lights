@@ -459,9 +459,11 @@ backend/
     note_screening.py   note screening (§7.5): prompt, Claude and off implementations
     claude_auth.py      Workload Identity credentials (STS token provider)
     dashboard.py        the dashboard's "Recent new displays" custom widget (§11)
+    site_links.py       the site's map and photo links: built for the widget and CLI, read by the CLI (§7.4)
     routes/             displays.py, geocode.py, photos.py, reports.py, health.py, shapes.py (JSON shapes)
     handlers/           api.py, photo_processor.py, geocode_refresh.py, dashboard_widget.py (entry points)
   scripts/moderate.py   owner CLI (§7.4)
+  scripts/moderate_listing.py   what the CLI prints: items, links and ready-to-paste commands
   scripts/compare_models.py   side-by-side screening model run (§7.2)
   scripts/screen_note_samples.py   note screening run on labeled sample notes (§7.5)
   tests/
@@ -695,19 +697,27 @@ tooltip (§5.4), and `thumbUrl` is that photo's thumbnail.
     image address"), `…/photos/<season>/<placeId>/<photoId>.jpg` or its `-thumb.jpg`, works wherever
     `<placeId> <photoId>` goes and sets the season. For example `scripts/moderate --stage prod delete photo
     '<photo link>'`.
-    - The link's host must be the stage's own site, from the stack's `SiteUrl` output (`www.` included in
-      prod). The same place can be on both stages, so a dev link given to `--stage prod` is refused rather
-      than acting on the prod display.
-  - `find <words>`: the season's notes and photo captions that contain the words (case-insensitive), every
-    status included.
-  - `recent [--days N]` (default 7): notes and photos added in the last N days, newest first. Pending and
-    rejected photos are left out unless `--all` is given.
+    - The link's host must be the stage's own site, from the stack's `SiteUrl` output, or its `www.`. The
+      same place can be on both stages, so a dev link given to `--stage prod` is refused rather than
+      acting on the prod display.
+    - A photo link where a display or note is meant is refused, so pasting the wrong link can't delete a
+      whole display. *Built 2026-12-09.*
+  - `find <words>`: the season's notes and photo captions that contain every word, newest first, every
+    status included: hidden notes, and photos in review with Claude's suggested caption. Case, accents,
+    the kahakō and the ʻokina (and the apostrophes typed for it) are ignored, so `kapaa` finds "Kapaʻa"
+    and `lihue` finds "Līhuʻe"; a quoted phrase must appear as given.
+  - `recent [--days N]` (default 7): the season's notes and photos added in the last N days, newest first,
+    hidden notes included. Pending and rejected photos are left out unless `--all` is given.
+  - Both read the season with one paginated query (`season_entries`, as the map's display list does): a
+    few hundred displays, so there is no index for them. *Built 2026-12-09.*
   - `notes`: notes held for review (§7.5), with Claude's category and reasons, as `photos` lists photos.
   - **Ready-to-paste commands.** `show`, `find`, `recent` and `notes` print each note or photo with its
     status, time, the author's client hash, its text or caption and a link (the map link for a note; the
     public URL of an approved photo, or an hour-long signed link to one in review), then the commands that
-    apply: `unhide`, `hide` and `delete` for a note; `delete`, or `approve` and `reject` in review, for a
-    photo; `block` for its author. They are built with `shlex`, as `photos` already does.
+    apply: `hide` or `unhide`, and `delete`, for a note; `delete` for a photo, plus `approve` and `reject`
+    in review; `block` for its author, with a reason naming the item. They are built with `shlex`. `show`,
+    `find`, `recent` and `photos` do this from M5 (*built 2026-12-09*), and `show` does the same for the
+    display itself: its map link, `hide` or `unhide`, `delete` and `block`.
 
 It is never exposed over HTTP. The launch version only listed reports and hid or unhid (§14); M2 added the
 rest except photos, which M3 adds (`photos`, `approve <placeId> <photoId> [--caption …]`, `reject`,
@@ -1389,7 +1399,8 @@ an approval override, and each reports its tokens and cost.
 - **M5 — Note screening and easier moderation** (decided 2026-12-09; branch
   `note-screening-and-moderation`):
   - [ ] Owner CLI (§7.4): site links in place of IDs, `find`, `recent`, `notes`, and ready-to-paste
-    commands in `show`. First, since it needs no deploy or Console work.
+    commands in `show`. First, since it needs no deploy or Console work. Built 2026-12-09 except `notes`,
+    which waits for note screening.
   - [ ] Owner: the `holiday-lights-dev-api` and `holiday-lights-prod-api` federation rules, their IDs in
     the params files (§9 step 6).
   - [ ] Note screening in the `api` Lambda (§7.5): `note_screening.py`, the routes, the note's screening

@@ -12,7 +12,8 @@ owner's moderation CLI. Design: PLAN §6, §7 and §12.
 - `holiday_lights/refresh.py`: the geocode-refresh job (PLAN §7.3).
 - The other modules each do one job (config, validation, store, block list and rate limits, Google client,
   secrets, alerts, logging and metrics); see the layout in PLAN §7.1.
-- `scripts/moderate.py`: the owner CLI, run through `scripts/moderate` at the repository root.
+- `scripts/moderate.py`: the owner CLI, run through `scripts/moderate` at the repository root;
+  `scripts/moderate_listing.py` formats what it prints about displays, notes and photos.
 
 ## Working on it
 

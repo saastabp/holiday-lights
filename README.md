@@ -64,12 +64,30 @@ to Claude.
 
 Reports arrive by email. Commands use the current season unless `--season <yyyy>` is given.
 
+To deal with something you saw on the site, copy its link instead of looking up IDs: open the display and
+copy the page's address (`…/?d=<placeId>`), or long-press a photo and copy the image address. A link works
+wherever a place ID goes, and a photo link on its own works for `delete photo`; the season comes from the
+link. A link to the other stage's site is refused.
+
+Without a link, list what was posted: `recent` for the season's notes and photos added in the last few days,
+or `find` for the notes and photo captions that contain some words. `show`, `recent` and `find` print each
+note and photo with its links and the commands that apply to it (hide or unhide, delete, approve or
+reject, block its author), ready to paste.
+
+```bash
+scripts/moderate --stage prod show '<map or photo link>'      # then paste one of the printed commands
+scripts/moderate --stage prod delete photo '<photo link>'     # asks first
+scripts/moderate --stage prod hide note '<map link>' <noteId>
+scripts/moderate --stage prod recent --days 30                # newest first; --all adds pending and rejected photos
+scripts/moderate --stage prod find reindeer kapaa             # every word must appear; ignores case, ʻokina, kahakō
+```
+
 ```bash
 scripts/moderate --stage prod reports                  # open reports, with IDs and reporter hashes
 scripts/moderate --stage prod resolve <reportId>       # mark one dealt with
 scripts/moderate --stage prod show <placeId>           # a display, its notes and photos, with author hashes
 scripts/moderate --stage prod hide display <placeId>   # or unhide; for a note: hide note <placeId> <noteId>
-scripts/moderate --stage prod photos                   # waiting for review: 1-hour view links, approve/reject lines
+scripts/moderate --stage prod photos                   # waiting for review: 1-hour view links, ready-to-paste commands
 scripts/moderate --stage prod approve <placeId> <photoId> [--caption "…"]   # publish (re-encoded)
 scripts/moderate --stage prod reject <placeId> <photoId>
 scripts/moderate --stage prod delete note <placeId> <noteId>   # asks first; --yes to skip
