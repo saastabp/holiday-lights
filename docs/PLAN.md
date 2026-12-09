@@ -811,7 +811,9 @@ Re-check the terms before each season.
     artifacts bucket under a per-stage key (`code/<stage>/…`, so one stage's deploys never expire the
     other's rollback version), print the key and version.
   - `scripts/deploy-infra <stage> <key> <version>`: `aws cloudformation deploy` with the params file and
-    package keys. Refuses to run until `alertEmail` is set in the params file.
+    package keys. Refuses to run until `alertEmail` is set in the params file. The template is over the
+    51,200-byte limit for an inline template, so the CLI uploads it to the artifacts bucket under
+    `cloudformation/<stack>/` first.
   - `scripts/deploy-web <stage>`: write `config.js`, `aws s3 sync --delete` with cache headers (HTML, JS
     and CSS `max-age=300`; fonts and images one day), invalidate CloudFront.
   - `scripts/deploy <stage>`: package, then infra, then web, then smoke.
@@ -830,6 +832,9 @@ Re-check the terms before each season.
   - Alarms and custom metrics, from M2: 7 alarms and up to 6 custom metrics per stage, so 14 alarms and 12
     metrics across dev and prod. The free tier covers 10 of each. The rest is 4 alarms at $0.10 and 2
     metrics at $0.30 a month, about $1 in all. A metric only costs in a month it's written to.
+  - Dashboards: one per stage, inside the free tier of 3 per account (the account had none, 2026-12-08);
+    each further one is $3 a month. Its log tables scan the logs on every view, at $0.005 per GB scanned:
+    under 1 MB a view so far.
   - Google: inside each service's free monthly usage at expected traffic, with daily caps (§10.3).
   - Claude (priced 2026-12-08, per million input/output tokens: Haiku 5.5 $0.10/$0.50, Opus 5.5 $4/$20),
     paid from the $100 monthly API credits. At about 2,000 input and 150–600 output tokens a photo (§7.2):
@@ -967,6 +972,16 @@ scheduled job.
   - from M3: any processor error or throttle; `ScreeningErrors` ≥3 in an hour.
 
   Plus an AWS Budget of $10/month with alerts at 50%, 90% and 100%.
+- **Dashboard** `holiday-lights-<stage>` (added 2026-12-08; the stack's `DashboardUrl` output links to it):
+  - tiles that total `DisplaysCreated`, `NotesCreated`, `RateLimited` and the photo and screening counts
+    over the chosen time range, with the share of uploads Claude approved;
+  - Logs Insights tables, in Hawaiʻi time: additions and screening outcomes (decision and basis) by day,
+    the latest new displays and screening results, and Claude's calls, latency and tokens by day.
+
+  The tables read the logs rather than the metrics for two reasons. A metric's daily period starts at UTC
+  midnight, which is 2 pm in Hawaiʻi. And only the logs say which display or photo each count belongs to.
+  The tables reach back as far as the logs are kept (90 days). Screening reasons are stored on the photo
+  item, not logged; `scripts/moderate photos` prints them for photos waiting for review.
 - **Frontend:** a `log.js` wrapper (no bare `console.log`). Errors are shown with their correlation ID. No
   client telemetry at first.
 

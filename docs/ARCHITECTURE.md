@@ -102,6 +102,9 @@ frontend are in `shared/settings.json`.
   the `HolidayLights` namespace (PLAN §11).
 - Ten CloudWatch alarms cover Lambda errors and throttles, API 5xx, Google errors, screening errors and a
   missed refresh. They publish to the SNS alert topic, which emails the owner.
+- A CloudWatch dashboard per stage, `holiday-lights-<stage>`, tracks map additions and photo screening.
+  Its tiles total the custom metrics, and its Logs Insights tables list each day's additions and
+  screening outcomes in Hawaiʻi time (PLAN §11). The stack's `DashboardUrl` output links to it.
 - An AWS Budget emails at 50, 90 and 100 % of the monthly amount.
 - Claude screening costs about $0.25 per 1,000 photos on Haiku 5.5, capped at 500 screenings a day
   (PLAN §7.2, §9).

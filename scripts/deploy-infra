@@ -30,12 +30,18 @@ if [ -n "$(git status --porcelain)" ]; then
   APP_VERSION="${APP_VERSION}-dirty"
 fi
 
+# The template is over CloudFormation's 51,200-byte limit for a template sent inline, so the CLI uploads it
+# to the artifacts bucket first (one small object per changed template).
+TEMPLATE_PREFIX="cloudformation/${STACK}"
+
 echo "==> Deploying ${STACK} in ${REGION} (app ${APP_VERSION}, screening $(param "$STAGE" screeningMode))"
 echo "    code ${CODE_KEY_ARG} @ ${CODE_VERSION}; layer ${LAYER_KEY_ARG} @ ${LAYER_VERSION} ..."
 aws cloudformation deploy \
   --region "$REGION" \
   --stack-name "$STACK" \
   --template-file infra/stack.yaml \
+  --s3-bucket "$ARTIFACTS_BUCKET" \
+  --s3-prefix "$TEMPLATE_PREFIX" \
   --capabilities CAPABILITY_NAMED_IAM \
   --tags "Project=${PROJECT_TAG}" "Stage=${STAGE}" \
   --no-fail-on-empty-changeset \

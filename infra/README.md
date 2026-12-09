@@ -6,12 +6,15 @@ Plain CloudFormation, deployed by the scripts in `scripts/` (PLAN §9). Deploys 
   Pillow layer. Each stage uploads to its own keys (`code/<stage>/holiday-lights.zip`,
   `layers/<stage>/pillow.zip`). `scripts/package` uploads the layer only when
   `backend/requirements-layer.txt` (or the build target) changes, so an unchanged layer isn't republished.
+  `scripts/deploy-infra` also uploads `stack.yaml` here (`cloudformation/<stack>/`), because the template
+  is over the 51,200-byte limit for one sent inline.
 - `stack.yaml` → stacks `holiday-lights-dev` and `holiday-lights-prod`: web bucket, media bucket (uploads,
   review copies and approved photos), CloudFront (the site, `/photos/*` and `/api/*`; security headers,
   CSP, `www` redirect in prod), HTTP API, the `api` Lambda, the `photo-processor` Lambda with its Pillow
-  layer, the daily `geocode-refresh` Lambda and its schedule, DynamoDB table, SNS alerts, alarms and, in
-  prod, the AWS Budget. Values that are the same in every stage (the metrics namespace, the refresh
-  schedule and limits, the screening model and daily cap, the media expiry days) are in its `Fixed` mapping.
+  layer, the daily `geocode-refresh` Lambda and its schedule, DynamoDB table, SNS alerts, alarms, the
+  CloudWatch dashboard (output `DashboardUrl`) and, in prod, the AWS Budget. Values that are the same in
+  every stage (the metrics namespace, the refresh schedule and limits, the screening model and daily cap,
+  the media expiry days, the dashboard's Hawaiʻi time offset) are in its `Fixed` mapping.
 - `params/<stage>.json`: every value that differs by stage. `scripts/deploy-infra` passes each one as a
   parameter; the template has no stage defaults.
 

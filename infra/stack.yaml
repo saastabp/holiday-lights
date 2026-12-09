@@ -162,6 +162,10 @@ Mappings:
       # uploads/ holds files for the processor only; review/ holds what the owner hasn't decided on.
       UploadExpiryDays: 1
       ReviewExpiryDays: 30
+    Dashboard:
+      # Hawaiʻi is UTC-10 all year (no daylight saving). The dashboard's log queries subtract this from each
+      # timestamp to show Hawaiʻi time and to count by Hawaiʻi day.
+      HawaiiOffsetMs: '36000000'
 
 Resources:
   # ---------------------------------------------------------------- static site
@@ -1310,6 +1314,100 @@ Resources:
             - SubscriptionType: EMAIL
               Address: !Ref AlertEmail
 
+  # ---------------------------------------------------------------- dashboard
+
+  # Map additions and photo screening (PLAN 11). The tiles total the custom metrics over the chosen time
+  # range. The tables are Logs Insights queries over the Lambda logs: a metric's daily period starts at UTC
+  # midnight (2 pm in Hawaiʻi), and only the logs carry each display's and photo's details.
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Ref AWS::StackName
+      DashboardBody: !Sub
+        - |
+          {
+            "start": "-P14D",
+            "periodOverride": "inherit",
+            "widgets": [
+              {
+                "type": "text", "x": 0, "y": 0, "width": 24, "height": 3,
+                "properties": {
+                  "markdown": "## Map additions and photo screening (${Stage})\nTiles total the time range picked at the top right. Tables come from the Lambda logs (kept ${LambdaRetentionDays} days) and show Hawaiʻi time. **basis**: `model` Claude decided, `refused` Claude declined, `failed` the call or processing failed, `daily_cap` the daily cap was reached, `manual` the stage screens manually. Photos held for review: `scripts/moderate --stage ${Stage} photos`."
+                }
+              },
+              {
+                "type": "metric", "x": 0, "y": 3, "width": 24, "height": 3,
+                "properties": {
+                  "title": "Map additions",
+                  "view": "singleValue", "region": "${AWS::Region}", "stat": "Sum", "setPeriodToTimeRange": true,
+                  "metrics": [
+                    ["${Namespace}", "DisplaysCreated", "Stage", "${Stage}", {"label": "New displays"}],
+                    [".", "NotesCreated", ".", ".", {"label": "Notes"}],
+                    [".", "RateLimited", ".", ".", {"label": "Requests refused by the rate limit"}]
+                  ]
+                }
+              },
+              {
+                "type": "log", "x": 0, "y": 6, "width": 10, "height": 6,
+                "properties": {
+                  "title": "Additions by Hawaiʻi day",
+                  "region": "${AWS::Region}", "view": "table",
+                  "query": "SOURCE '${ApiLogGroup}' | filter message like /^store\\.put op=(create_display|add_note) / | fields datefloor(fromMillis(toMillis(@timestamp) - ${HawaiiOffsetMs}), 1d) as hst_day, message like /op=create_display/ as is_display, message like /op=add_note|with_note=True/ as has_note | stats sum(is_display) as new_displays, sum(has_note) as notes by hst_day | sort hst_day desc"
+                }
+              },
+              {
+                "type": "log", "x": 10, "y": 6, "width": 14, "height": 6,
+                "properties": {
+                  "title": "Recent new displays",
+                  "region": "${AWS::Region}", "view": "table",
+                  "query": "SOURCE '${ApiLogGroup}' | filter message like /^store\\.put op=create_display / | parse message /place_id=(?<place_id>\\S+) with_note=(?<with_note>\\S+)/ | fields fromMillis(toMillis(@timestamp) - ${HawaiiOffsetMs}) as hst_time | sort @timestamp desc | display hst_time, place_id, with_note | limit 50"
+                }
+              },
+              {
+                "type": "metric", "x": 0, "y": 12, "width": 24, "height": 3,
+                "properties": {
+                  "title": "Photo screening",
+                  "view": "singleValue", "region": "${AWS::Region}", "stat": "Sum", "setPeriodToTimeRange": true,
+                  "metrics": [
+                    ["${Namespace}", "PhotosUploaded", "Stage", "${Stage}", {"id": "uploaded", "label": "Uploaded"}],
+                    [".", "PhotosApproved", ".", ".", {"id": "approved", "label": "Approved by Claude"}],
+                    [".", "PhotosRejected", ".", ".", {"id": "rejected", "label": "Rejected"}],
+                    [".", "PhotosReview", ".", ".", {"id": "review", "label": "Held for review"}],
+                    [".", "ScreeningErrors", ".", ".", {"id": "errors", "label": "Screening errors"}],
+                    [{"expression": "100 * approved / uploaded", "id": "approvedPct", "label": "Approved by Claude (%)"}]
+                  ]
+                }
+              },
+              {
+                "type": "log", "x": 0, "y": 15, "width": 10, "height": 6,
+                "properties": {
+                  "title": "Screening outcomes by Hawaiʻi day",
+                  "region": "${AWS::Region}", "view": "table",
+                  "query": "SOURCE '${ProcessorLogGroup}' | filter message like /^screening\\.result / | parse message /decision=(?<decision>\\S+) basis=(?<basis>\\S+)/ | fields datefloor(fromMillis(toMillis(@timestamp) - ${HawaiiOffsetMs}), 1d) as hst_day | stats count(*) as photos by hst_day, decision, basis | sort hst_day desc, decision"
+                }
+              },
+              {
+                "type": "log", "x": 10, "y": 15, "width": 14, "height": 6,
+                "properties": {
+                  "title": "Recent screening results",
+                  "region": "${AWS::Region}", "view": "table",
+                  "query": "SOURCE '${ProcessorLogGroup}' | filter message like /^screening\\.result / | parse message /photo_id=(?<photo_id>\\S+) mode=(?<mode>\\S+) model=(?<model>\\S+) decision=(?<decision>\\S+) basis=(?<basis>\\S+)/ | fields fromMillis(toMillis(@timestamp) - ${HawaiiOffsetMs}) as hst_time | sort @timestamp desc | display hst_time, decision, basis, model, photo_id | limit 50"
+                }
+              },
+              {
+                "type": "log", "x": 0, "y": 21, "width": 24, "height": 5,
+                "properties": {
+                  "title": "Claude calls by Hawaiʻi day",
+                  "region": "${AWS::Region}", "view": "table",
+                  "query": "SOURCE '${ProcessorLogGroup}' | filter message like /^screening\\.call / | parse message /latency_ms=(?<ms>\\d+) input_tokens=(?<tin>\\d+) output_tokens=(?<tout>\\d+)/ | fields datefloor(fromMillis(toMillis(@timestamp) - ${HawaiiOffsetMs}), 1d) as hst_day | stats count(*) as calls, round(avg(ms)) as avg_ms, max(ms) as max_ms, sum(tin) as input_tokens, sum(tout) as output_tokens by hst_day | sort hst_day desc"
+                }
+              }
+            ]
+          }
+        - Namespace: !FindInMap [Fixed, Metrics, Namespace]
+          LambdaRetentionDays: !FindInMap [Fixed, Logs, LambdaRetentionDays]
+          HawaiiOffsetMs: !FindInMap [Fixed, Dashboard, HawaiiOffsetMs]
+
 Outputs:
   SiteUrl:
     Description: Where the site is served.
@@ -1347,3 +1445,6 @@ Outputs:
   PhotoProcessorRoleArn:
     Description: The role the Anthropic federation rule must name exactly (PLAN 9).
     Value: !GetAtt ProcessorRole.Arn
+  DashboardUrl:
+    Description: The CloudWatch dashboard for map additions and photo screening.
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards/dashboard/${Dashboard}'
