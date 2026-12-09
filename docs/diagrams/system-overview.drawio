@@ -85,7 +85,7 @@
         <mxCell id="anth" value="Anthropic API&lt;br&gt;Claude Haiku 5.5&lt;br&gt;token exchange, then Messages" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3D;strokeColor=none;dashed=0;labelPosition=right;verticalLabelPosition=middle;verticalAlign=middle;align=left;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.internet_alt2;" vertex="1" parent="1">
           <mxGeometry x="2420" y="1010" width="78" height="78" as="geometry" />
         </mxCell>
-        <mxCell id="artifacts" value="S3 — artifacts bucket&lt;br&gt;code + layer zips (artifacts.yaml)" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#7AA116;strokeColor=#ffffff;dashed=0;verticalLabelPosition=top;verticalAlign=bottom;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;" vertex="1" parent="1">
+        <mxCell id="artifacts" value="S3 — artifacts bucket (artifacts.yaml)&lt;br&gt;code + layer zips · stack template" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#7AA116;strokeColor=#ffffff;dashed=0;verticalLabelPosition=top;verticalAlign=bottom;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;" vertex="1" parent="1">
           <mxGeometry x="960" y="1180" width="78" height="78" as="geometry" />
         </mxCell>
         <mxCell id="alarms" value="CloudWatch — 10 alarms&lt;br&gt;errors · throttles · 5xx · Google&lt;br&gt;screening errors · refresh missed" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#E7157B;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.alarm;" vertex="1" parent="1">
@@ -98,19 +98,31 @@
           <mxGeometry x="960" y="1420" width="78" height="78" as="geometry" />
         </mxCell>
         <mxCell id="budget" value="AWS Budgets&lt;br&gt;monthly cost: 50 · 90 · 100 %" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#7AA116;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.budgets;" vertex="1" parent="1">
-          <mxGeometry x="640" y="1560" width="78" height="78" as="geometry" />
+          <mxGeometry x="640" y="1660" width="78" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="widget" value="Lambda — dashboard-widget&lt;br&gt;256 MB · 10 s · reads only&lt;br&gt;signs review/ links" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#ED7100;strokeColor=#ffffff;dashed=0;labelPosition=right;verticalLabelPosition=middle;verticalAlign=middle;align=left;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;" vertex="1" parent="1">
+          <mxGeometry x="2000" y="740" width="78" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="logs" value="CloudWatch Logs + metrics&lt;br&gt;Lambda logs, 90 days&lt;br&gt;custom metrics (EMF)" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#E7157B;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.cloudwatch_logs;" vertex="1" parent="1">
+          <mxGeometry x="1220" y="1420" width="78" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="dashboard" value="CloudWatch dashboard&lt;br&gt;holiday-lights-&amp;lt;stage&amp;gt;&lt;br&gt;tiles · log tables · widget" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#E7157B;strokeColor=#ffffff;dashed=0;verticalLabelPosition=top;verticalAlign=bottom;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cloudwatch_2;" vertex="1" parent="1">
+          <mxGeometry x="1500" y="1420" width="78" height="78" as="geometry" />
         </mxCell>
         <mxCell id="inbox" value="Owner inbox&lt;br&gt;alerts · reports · budget" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3D;strokeColor=none;dashed=0;labelPosition=right;verticalLabelPosition=middle;verticalAlign=middle;align=left;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.email_2;" vertex="1" parent="1">
           <mxGeometry x="2420" y="1420" width="78" height="78" as="geometry" />
         </mxCell>
         <mxCell id="note-origin" value="&lt;b&gt;Only CloudFront reaches the API.&lt;/b&gt; CloudFront adds X-Origin-Verify (the app secret, resolved at deploy), and the api Lambda refuses any request without it. No Lambda runs in a VPC." style="text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;rounded=1;fontSize=11;spacing=6;fillColor=#FFFFFF;strokeColor=#E7157B;" vertex="1" parent="1">
-          <mxGeometry x="1780" y="1300" width="460" height="64" as="geometry" />
+          <mxGeometry x="480" y="115" width="520" height="80" as="geometry" />
         </mxCell>
         <mxCell id="note-wif" value="&lt;b&gt;No Anthropic API key.&lt;/b&gt; The processor's role asks STS for a signed identity token (outbound identity federation). Anthropic's federation rule names that role exactly and exchanges the token for a short-lived access token." style="text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;rounded=1;fontSize=11;spacing=6;fillColor=#FFFFFF;strokeColor=#DD344C;" vertex="1" parent="1">
-          <mxGeometry x="1780" y="1384" width="460" height="64" as="geometry" />
+          <mxGeometry x="1020" y="115" width="520" height="80" as="geometry" />
         </mxCell>
         <mxCell id="note-media" value="&lt;b&gt;Photos fail closed.&lt;/b&gt; A refusal, error, unclear answer or the daily cap holds a photo in review/ for the owner; only an approval publishes it to photos/. The web and media buckets stay separate, so deploy-web's --delete never touches photos." style="text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;rounded=1;fontSize=11;spacing=6;fillColor=#FFFFFF;strokeColor=#7AA116;" vertex="1" parent="1">
-          <mxGeometry x="1780" y="1468" width="460" height="64" as="geometry" />
+          <mxGeometry x="1560" y="115" width="520" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="note-dashboard" value="&lt;b&gt;The dashboard only reads.&lt;/b&gt; Its tables query the Lambda logs and its tiles the custom metrics. CloudWatch invokes the widget with the viewer's own credentials; the widget's role can only query the table and sign hour-long links to review copies, and it shows IDs, states and links, never notes or captions." style="text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;rounded=1;fontSize=11;spacing=6;fillColor=#FFFFFF;strokeColor=#ED7100;" vertex="1" parent="1">
+          <mxGeometry x="2100" y="115" width="520" height="80" as="geometry" />
         </mxCell>
         <mxCell id="e-users-gmaps" value="maps · autocomplete" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;labelBackgroundColor=#F5F5F5;fontSize=11;align=right;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="users" target="gmaps">
           <mxGeometry relative="1" as="geometry" />
@@ -229,18 +241,44 @@
         <mxCell id="e-budget-inbox" value="email" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;labelBackgroundColor=#F5F5F5;fontSize=11;verticalAlign=bottom;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="budget" target="inbox">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
-              <mxPoint x="2459" y="1599" />
+              <mxPoint x="2459" y="1699" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-owner-artifacts" value="upload zips" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;labelBackgroundColor=#F5F5F5;fontSize=11;verticalAlign=bottom;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="owner" target="artifacts">
+        <mxCell id="e-owner-artifacts" value="upload zips + template" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;labelBackgroundColor=#F5F5F5;fontSize=11;verticalAlign=bottom;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="owner" target="artifacts">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="e-owner-cfn" value="deploy" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;labelBackgroundColor=#F5F5F5;fontSize=11;verticalAlign=bottom;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="owner" target="cfn">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e-cfn-artifacts" value="code zips" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;dashed=1;labelBackgroundColor=#F5F5F5;fontSize=11;align=right;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="cfn" target="artifacts">
+        <mxCell id="e-cfn-artifacts" value="template + code zips" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;dashed=1;labelBackgroundColor=#F5F5F5;fontSize=11;align=right;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="cfn" target="artifacts">
           <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-owner-dashboard" value="views (console sign-in)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;labelBackgroundColor=#F5F5F5;fontSize=11;verticalAlign=bottom;exitX=1;exitY=0.85;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="owner" target="dashboard">
+          <mxGeometry x="0.47" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="900" y="1486" />
+              <mxPoint x="900" y="1590" />
+              <mxPoint x="1539" y="1590" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-dashboard-logs" value="Logs Insights · metrics" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;labelBackgroundColor=#F5F5F5;fontSize=11;verticalAlign=bottom;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="dashboard" target="logs">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-dashboard-widget" value="custom widget,&lt;br&gt;as the viewer" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;labelBackgroundColor=#F5F5F5;fontSize=11;align=right;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="dashboard" target="widget">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="2039" y="1459" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-widget-ddb" value="Query" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;labelBackgroundColor=#F5F5F5;fontSize=11;verticalAlign=bottom;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.85;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="widget" target="ddb">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1566" y="779" />
+            </Array>
+          </mxGeometry>
         </mxCell>
       </root>
     </mxGraphModel>

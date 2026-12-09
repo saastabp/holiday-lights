@@ -515,7 +515,10 @@ shared/season-cases.json, text-cases.json   test cases both test suites run
     nothing extra: the owner's dev photo taken through a window screen came back `review` both ways, at
     506 output tokens without the summary and 547 with it. The reasoning goes through this setting, not a
     field in the JSON answer, because a request for reasoning in the answer can be refused as reasoning
-    extraction.
+    extraction. A clear-cut photo usually gets no thinking at all, so it logs no summary and its cell on
+    the dashboard stays empty. That is expected, not a fault. The owner's rejected photo of a parked car
+    (2026-12-08) used 108 output tokens, about the JSON answer alone. The summaries show up on the
+    borderline photos, the ones worth reading.
   - **Model** (`SCREENING_MODEL`): `claude-haiku-5-5`, confirmed by the side-by-side run of 2026-12-08 (result
     below).
     About 30 ordinary edge-case photos (a real display, not a display, too dark, blurry, people as the
@@ -993,7 +996,7 @@ scheduled job.
     over the chosen time range, with the share of uploads Claude approved;
   - Logs Insights tables, in Hawaiʻi time: additions and screening outcomes (decision and basis) by day,
     Claude's calls, latency and tokens by day, and the latest screening results with Claude's three
-    readings, its reasons and its thinking summary;
+    readings, its reasons and its thinking summary (empty when Claude didn't think, §7.2);
   - **Recent new displays**, a custom widget: the `dashboard-widget` Lambda reads the season's items
     (`Query` only) and returns HTML listing each display added in the time range, newest first, with links
     to its DynamoDB items in the console, its place on the map (`?d=`), each approved photo's public URL
