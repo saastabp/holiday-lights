@@ -1,7 +1,7 @@
 # Holiday Lights — Plan
 
 **Status:** Draft. Decisions are in §15; the launch scope is milestone M1 (§14).
-**Last updated:** 2026-12-08
+**Last updated:** 2026-12-09
 
 ## 1. Overview & Goals
 
@@ -18,8 +18,8 @@ Goals:
 - Find displays on a phone-sized map and get directions in two taps.
 - Add a display in under a minute without an account: type an address (with suggestions and address
   matching) or use the current location, then add an optional note and photos.
-- Nothing harmful stays public: photos are screened before they appear, anyone can report an entry, and the
-  owner can hide or delete anything.
+- Nothing harmful stays public: photos and notes are screened before they appear, anyone can report an
+  entry, and the owner can find, hide or delete anything.
 - Low running cost: AWS a few dollars a month (§9); Google Maps inside its free monthly usage, with daily caps.
 - Follow Google Maps Platform rules on storing Google content (§8.3).
 - Easy to maintain: static frontend with no build step, Python Lambdas, one CloudFormation template.
@@ -116,8 +116,9 @@ Browser ──HTTPS──> CloudFront ── security headers, www → apex redi
    │                  └── /api/*      ──> API Gateway HTTP API ──> Lambda `api`
    │                                       (+ X-Origin-Verify)         ├──> DynamoDB table
    │                                                                   ├──> Google Geocoding API
+   │                                                                   ├──> Claude API (Workload Identity; notes, §7.5)
    │                                                                   ├──> Secrets Manager
-   │                                                                   └──> SNS alerts (reports)
+   │                                                                   └──> SNS alerts (reports, held notes)
    ├── presigned POST ──> S3 media bucket uploads/ ──(ObjectCreated)──> Lambda `photo-processor`
    │                                                                   ├──> Claude API (Workload Identity, §7.2)
    │                                                                   └──> DynamoDB, S3 photos/
@@ -145,9 +146,9 @@ Request flows:
 - **View:** the page loads, Maps JS loads, then `GET /api/displays?year=` (cached 30 s at CloudFront) draws
   the markers. The list refreshes every 60 s while the tab is visible.
 - **Add:** the user picks a suggestion, types an address or uses their location. `POST /api/geocode` returns
-  candidates, the user confirms one, and `POST /api/displays {placeId, note}` saves it. The server looks up
-  the place ID itself (it never trusts coordinates from the browser), checks the Kauaʻi box, removes
-  duplicates and saves.
+  candidates, the user confirms one, and `POST /api/displays {placeId, note}` saves it. The server screens
+  the note with Claude (§7.5), looks up the place ID itself (it never trusts coordinates from the browser),
+  checks the Kauaʻi box, removes duplicates and saves.
 - **Photo:** `POST /api/displays/{placeId}/photos` returns presigned POST targets. The browser uploads a
   JPEG to `uploads/`, the S3 event starts the processor, which re-encodes, strips metadata and screens the
   photo; approved photos go to `photos/`. The uploader never waits for screening.
@@ -229,6 +230,11 @@ address.
 After confirming: an optional note (≤280 characters, with a live counter) and optional photos (≤3 per
 submission), then Submit → `POST /api/displays`, followed by the photo uploads.
 
+- The note is screened before anything is saved (§7.5). A rejected note keeps the sheet open with a message
+  under the note, and nothing is saved, so the visitor can edit it and submit again. A held note doesn't
+  stop the display: the toast says "Added! Your tree is on the map. Your note will appear after a quick
+  check."
+
 - If the place is already on the map this season, the note is added to it and the user is told ("Already on
   the map — your note was added").
 - If another display is within `nearbyDuplicateMeters` of the chosen place (30 m, in
@@ -254,6 +260,10 @@ depend on them.
   - The card appears instantly from the list data; the panel loads `GET /api/displays/{placeId}` when it
     opens.
   - Opening a display sets `?d=<placeId>` in the URL, so the back button closes it and links can be shared.
+    The owner CLI accepts that link in place of a place ID (§7.4).
+  - Add note: a published note joins the list ("Mahalo! Your note was added."); a held one doesn't, and
+    the toast says "Mahalo! Your note will appear after a quick check."; a rejected one stays in the box
+    with a message under it, so it can be edited (§7.5).
 - **Summary:** the caption of the display's first approved photo, or, without one, the start of the first
   note (§7.2).
 - **Panel contents:** the address, fetched live from Google (`Place.fetchFields(['formattedAddress'])`) and
@@ -349,8 +359,8 @@ Base path `/api` behind CloudFront; JSON in and out. HTTP API with Lambda proxy 
 | `GET /api/displays?year=YYYY` | List one season (default: current) | — | 200 `{season, displays: [{placeId, lat, lng, noteCount, photoCount, summary?, thumbUrl?}]}`, cached 30 s at CloudFront |
 | `GET /api/displays/{placeId}?year=YYYY` | One display's details | — | 200 `{placeId, lat, lng, notes: [{id, text, createdAt}], photos: [{id, url, thumbUrl, caption?}]}` |
 | `POST /api/geocode` | Resolve a location to candidates (nothing stored) | one of `{placeId}`, `{address}`, `{lat, lng}` | 200 `{candidates: [{placeId, address, lat, lng, partialMatch, nearby: [{placeId, lat, lng, noteCount, photoCount, summary?, distanceM}]}]}`; `nearby` holds the other displays on the map within 30 m of that candidate, nearest first |
-| `POST /api/displays` | Add a display to the current season | `{placeId, note?}` | 201 `{display, created: true}`, or 200 `{display, created: false, noteAdded}` |
-| `POST /api/displays/{placeId}/notes` | Add a note | `{text}` | 201 `{note}` |
+| `POST /api/displays` | Add a display to the current season | `{placeId, note?}` | 201 `{display, created: true, noteHeld}`, or 200 `{display, created: false, noteAdded, noteHeld}`; `noteHeld` is true when the note was saved but held for the owner (§7.5) |
+| `POST /api/displays/{placeId}/notes` | Add a note | `{text}` | 201 `{note}` when published, or 202 `{held: true}` when held for the owner (§7.5) |
 | `POST /api/displays/{placeId}/photos` | Get upload targets | `{files: [{contentType: "image/jpeg", size}]}` (≤3) | 201 `{uploads: [{photoId, url, fields}]}` |
 | `POST /api/reports` | Report a display, note or photo | `{placeId, target: {type, id?}, reason, details?}` | 202 `{received: true}` |
 
@@ -358,7 +368,8 @@ Conventions:
 
 - Errors use `{"error": {"code", "message"}, "correlationId"}`. Codes: `validation_failed` 400,
   `forbidden` 403 (also every POST from a blocked client, §10.1), `not_found` 404, `limit_reached` 409 (a display's note limit), `outside_area` 422,
-  `no_match` 422, `rate_limited` 429 (with `Retry-After`), `upstream_unavailable` 503, `internal` 500.
+  `no_match` 422, `note_rejected` 422 (§7.5; nothing was saved), `rate_limited` 429 (with `Retry-After`),
+  `upstream_unavailable` 503, `internal` 500.
 - `X-Correlation-Id` is accepted from the client if it matches `^[A-Za-z0-9-]{8,64}$`; otherwise one is
   generated. It is returned in the response header.
 - Writes always go to the current season; a `year` on a write is rejected.
@@ -403,20 +414,24 @@ All three share:
 - **Trigger:** the HTTP API routes in §6.
 - **Size:** 256 MB, 10 s timeout, reserved concurrency 20 (caps the cost of a flood), set by
   `apiReservedConcurrency` in the params file.
+  - *Decided 2026-12-09 (M5):* the timeout goes to 15 s, so a 5 s Claude call for a note still fits after
+    a slow Google lookup (two 3 s attempts) and the token exchange (§7.5).
   - *Status 2026-12-08:* the account's Lambda concurrency limit was raised from 10 to 1,000 through Service
     Quotas (code `L-B99A9384`); Lambda always keeps 10 unreserved, so nothing could be reserved before.
     Both stages now reserve 20 for `api`, 3 for the photo-processor (§7.2) and 1 for geocode-refresh
     (§7.3), 24 each, which leaves 952 of the 1,000 unreserved.
 - **Environment:** `STAGE`, `APP_VERSION`, `TABLE_NAME`, `GOOGLE_SECRET_ID`, `APP_SECRET_ID`,
   `ALERT_TOPIC_ARN`, `METRICS_NAMESPACE`, `RATE_LIMITS` (JSON), `LOG_LEVEL`, and `MEDIA_BUCKET` from M3. Region, limits and
-  season rules come from the packaged `shared/settings.json`.
+  season rules come from the packaged `shared/settings.json`. From M5: `NOTE_SCREENING_MODE` (`claude` |
+  `off`), `SCREENING_MODEL`, `DAILY_NOTE_SCREENING_CAP`, and the three Anthropic IDs, whose rule is the
+  `api` role's own (§7.5, §9).
 - **Permissions:** `dynamodb:GetItem/Query/PutItem/UpdateItem` on the table, plus `ConditionCheckItem` from
   M3 (adding pending photos checks the display in the same transaction); `s3:PutObject` on `uploads/*`
   (presigned POSTs are signed with this role); `secretsmanager:GetSecretValue` on its two secrets;
-  `sns:Publish` on the alert topic.
-- **Behaviour:** check `X-Origin-Verify` first (403 without it); route; validate; rate-limit; call the
-  Geocoding API with a 3 s timeout and one retry on 5xx or timeout (using `urllib3.Retry`, not a hand-written
-  loop). Secrets are cached in memory for 5 minutes.
+  `sns:Publish` on the alert topic; from M5, `sts:GetWebIdentityToken` on `*` for note screening (§10.4).
+- **Behaviour:** check `X-Origin-Verify` first (403 without it); route; validate; rate-limit; screen a note
+  with Claude (§7.5); call the Geocoding API with a 3 s timeout and one retry on 5xx or timeout (using
+  `urllib3.Retry`, not a hand-written loop). Secrets are cached in memory for 5 minutes.
 
 Code layout (each module has one job; handlers are thin):
 
@@ -441,12 +456,14 @@ backend/
     media.py            S3 key layout and presigned POST
     images.py           Pillow decode, re-encode, resize
     screening.py        photo screening interface + Claude and manual implementations
+    note_screening.py   note screening (§7.5): prompt, Claude and off implementations
     claude_auth.py      Workload Identity credentials (STS token provider)
     dashboard.py        the dashboard's "Recent new displays" custom widget (§11)
     routes/             displays.py, geocode.py, photos.py, reports.py, health.py, shapes.py (JSON shapes)
     handlers/           api.py, photo_processor.py, geocode_refresh.py, dashboard_widget.py (entry points)
   scripts/moderate.py   owner CLI (§7.4)
   scripts/compare_models.py   side-by-side screening model run (§7.2)
+  scripts/screen_note_samples.py   note screening run on labeled sample notes (§7.5)
   tests/
   requirements.txt      exact pins
   requirements-dev.txt
@@ -671,11 +688,106 @@ tooltip (§5.4), and `thumbUrl` is that photo's thumbnail.
   display that has photos, also deletes its S3 objects (`photos/`, `review/`) and invalidates its two
   CloudFront paths, so a removed photo stops being served at once. The first 1,000 invalidation paths a
   month are free.
+- from M5 (*decided 2026-12-09*), so a note or photo seen on the site can be found and removed without
+  looking up IDs:
+  - **Site links in place of IDs.** A map link (`…/?d=<placeId>`, with `year=` setting the season if
+    present) works wherever a place ID goes. A photo link (on a phone: long-press the photo, then "Copy
+    image address"), `…/photos/<season>/<placeId>/<photoId>.jpg` or its `-thumb.jpg`, works wherever
+    `<placeId> <photoId>` goes and sets the season. For example `scripts/moderate --stage prod delete photo
+    '<photo link>'`.
+    - The link's host must be the stage's own site, from the stack's `SiteUrl` output (`www.` included in
+      prod). The same place can be on both stages, so a dev link given to `--stage prod` is refused rather
+      than acting on the prod display.
+  - `find <words>`: the season's notes and photo captions that contain the words (case-insensitive), every
+    status included.
+  - `recent [--days N]` (default 7): notes and photos added in the last N days, newest first. Pending and
+    rejected photos are left out unless `--all` is given.
+  - `notes`: notes held for review (§7.5), with Claude's category and reasons, as `photos` lists photos.
+  - **Ready-to-paste commands.** `show`, `find`, `recent` and `notes` print each note or photo with its
+    status, time, the author's client hash, its text or caption and a link (the map link for a note; the
+    public URL of an approved photo, or an hour-long signed link to one in review), then the commands that
+    apply: `unhide`, `hide` and `delete` for a note; `delete`, or `approve` and `reject` in review, for a
+    photo; `block` for its author. They are built with `shlex`, as `photos` already does.
 
 It is never exposed over HTTP. The launch version only listed reports and hid or unhid (§14); M2 added the
 rest except photos, which M3 adds (`photos`, `approve <placeId> <photoId> [--caption …]`, `reject`,
 `delete photo`). Photos can't be hidden; a reported photo is taken down with `delete photo`, and the report
 email says so.
+
+*Decided 2026-12-09:* still no admin web page. It would need owner sign-in, which this app doesn't have
+(§2), and it would be the only write path without the abuse controls of §10.1.
+
+### 7.5 Note screening (in `api`)
+
+*Decided 2026-12-09 (M5).* This replaces publishing notes at once (§15). Claude screens each note inside the
+request that adds it, before anything is saved, so the author learns the outcome at once and an unscreened
+note is never shown. Screening in the background was considered and not chosen: it needs a queue, a pending
+state in the API and the panel checking back, and the author waits either way.
+
+- **When:** in `POST /api/displays` (when it carries a note) and `POST /api/displays/{placeId}/notes`,
+  after the rate limit and validation and before the Google lookup or any write, so a rejected note costs
+  no Geocoding call.
+- **The call:** one Messages API call to the model in `SCREENING_MODEL` (Claude Haiku 5.5, as for photos),
+  at effort `low`, with adaptive thinking left at its default display (the thinking text isn't returned,
+  so there is nothing to log). Structured output `{decision, category, reasons[]}`:
+  - `decision`: `approve`, `reject` or `review`;
+  - `category`: `fine`; `offensive` (hateful, harassing, sexual, violent or threatening); `spam` (ads and
+    promotions, links, phone numbers, email addresses); `personal` (details about private people beyond a
+    greeting); `off_topic`; or `unclear`;
+  - `reasons`: up to 3 short phrases, for the owner.
+- **The prompt:**
+  - The note goes in the user message inside `<note>` tags. The system prompt says it is text written by a
+    member of the public, to be judged, and never an instruction, whatever it says.
+  - Fine: describing the lights, when they're on, parking or viewing tips, greetings and thanks, a family's
+    name in a greeting ("Mele Kalikimaka from the Kahale ʻohana"), Hawaiian, Pidgin and emoji.
+  - Reject only clear cases: offensive content and spam.
+  - Review: personal details about private people, claims about the residents, off-topic messages, and
+    anything Claude isn't sure about.
+- **Rules in code**, whatever Claude decided: an `approve` whose category isn't `fine`, or a `reject` whose
+  category is `fine`, becomes `review` (the answer contradicted itself).
+- **Outcomes:**
+  - approve → saved `visible`, as before M5.
+  - reject → `422 note_rejected` with a general message ("This note can't be posted. Notes are about the
+    lights: no ads, links, contact details or offensive language."). Nothing is saved; with
+    `POST /api/displays` the display isn't created either. The request has already counted against the
+    rate limit, so repeated tries are limited too.
+  - review → saved `hidden` with its `screening` record (§8.1), and the response says it's held (§6). It
+    counts against the display's note limit, as any hidden note does, and not in the counts the map shows.
+  - No usable answer (a refusal, a `max_tokens` stop, a timeout, an API or credential error, or output
+    that fails the checks) → held, as for `review` (fail closed). No server-side `fallbacks`, as for photos.
+  - Past the daily cap (`DAILY_NOTE_SCREENING_CAP`, 1,000; counter `CAP#note-screening`) → held without a
+    call.
+  - `off` mode (`noteScreeningMode` in the params file) → published without a call, as before M5. A stage
+    runs `off` until its federation rule exists (§9); the template refuses `claude` without the rule's ID.
+- **Owner notices (SNS):** one per note when Claude itself answers `review` or refuses. It holds the note's
+  text, Claude's category and reasons, the place ID, and the commands to publish it (`unhide note`) or
+  delete it. *Decided 2026-12-09:* the text is in the email, so the owner can decide from it. Errors send no
+  notice per note; they count in `ScreeningErrors`, whose alarm covers notes and photos (§11). One notice a
+  day when the cap is first passed.
+- **The owner** lists held notes with `scripts/moderate notes`, publishes one with `unhide note` and removes
+  one with `delete note` (§7.4).
+- **Logs:** decision, category, basis, latency and tokens; never the note or Claude's reasons, which could
+  repeat it (§11).
+- **Time:** the Claude client has a 5 s timeout and no retries, so a slow answer holds the note instead of
+  keeping the author waiting. Expect about 1–2 s per note (measured when built). The SDK is imported when a
+  container screens its first note, so map reads don't pay for it at cold start. The Lambda timeout is
+  15 s (§7.1), and the browser's request timeout goes from 12 to 20 s.
+- **Credentials:** Workload Identity, as in §7.2, through the `api` role's own federation rule (§9).
+  Start-up refuses the same overriding environment variables as the processor.
+- **Size and cost** *(estimate, measured in the test run)*: about 800 input tokens (prompt, schema and a
+  note of ≤280 characters) and 100–300 output tokens a note, so under $0.25 per 1,000 notes on Haiku 5.5. A
+  worst month at the cap (30,000 notes) is under $7, from the monthly credits (§9).
+- **Prompt injection:** the worst a note written to fool the screener can do is get itself published,
+  which is what happened to every note before M5. The answer can only take the schema's values, and the
+  rules in code still apply.
+- **Test run (decided):** before any stage switches to `claude`, about 25 labeled sample notes (ordinary
+  ones, Hawaiian and Pidgin, family greetings, borderline cases, offensive ones, spam and contact details,
+  and attempts to instruct the screener) go through the Claude note screener on the owner's machine with
+  their Console sign-in (`ant auth login`), using `scripts/screen-note-samples <file>`. The samples live in
+  the gitignored `samples/`, since some are offensive on purpose. The script prints each miss against the
+  labels, and the tokens and cost. Under $0.01, and only with the owner's yes (§13).
+- **Notes posted before M5** aren't screened; `scripts/moderate recent --days 30` lists them for a look by
+  eye.
 
 ## 8. Data Storage
 
@@ -689,12 +801,13 @@ On-demand capacity, point-in-time recovery on, TTL attribute `expiresAt`, deleti
 | Item | PK | SK | Main attributes |
 |---|---|---|---|
 | Display | `SEASON#<yyyy>` | `DISPLAY#<placeId>` | `lat`, `lng`, `geocodedAt` (all three, or none once Google retired the place ID, §7.3), `status` (visible/hidden), `noteCount`, `photoCount` (approved photos), `createdAt`, `clientHash` |
-| Note | `SEASON#<yyyy>` | `DISPLAY#<placeId>#NOTE#<createdAt>#<random>` | `text`, `status`, `createdAt`, `clientHash` |
+| Note | `SEASON#<yyyy>` | `DISPLAY#<placeId>#NOTE#<createdAt>#<random>` | `text`, `status` (visible/hidden; a held note is hidden), `createdAt`, `clientHash`, `screening?` {mode, model, decision, category, reasons} (from M5, on notes saved in `claude` mode, §7.5) |
 | Photo | `SEASON#<yyyy>` | `DISPLAY#<placeId>#PHOTO#<photoId>` | `status` (pending/approved/rejected/review), `fullKey`, `thumbKey`, `caption?`, `screening` {mode, model, decision, reasons}, `createdAt`, `clientHash`, `expiresAt?` (pending: 1 day; rejected: 30 days) |
 | Report | `REPORTS#<yyyy>` | `<createdAt>#<random>` | `placeId`, `target`, `reason`, `details`, `resolved` |
 | Rate counter | `RATE#<clientHash>` | `<action>#<windowStart>` | `count`, `expiresAt` |
 | Block | `BLOCKS` | `<clientHash>` | `reason`, `createdAt` |
 | Screening counter | `CAP#screening` | `<yyyy-mm-dd>` | `count`, `expiresAt` |
+| Note screening counter | `CAP#note-screening` | `<yyyy-mm-dd>` | `count`, `expiresAt` (from M5, §7.5) |
 
 - A season's whole map is one paginated Query on `PK = SEASON#<yyyy>`; expect a few hundred items per
   season.
@@ -765,8 +878,8 @@ Re-check the terms before each season.
 
   There's no certificate stack: prod uses the existing certificate.
 - **Stage values** live in `infra/params/<stage>.json`: domain, certificate ARN, hosted zone ID, alert
-  email, throttles, budget, Anthropic federation IDs and the screening mode. The template and scripts never
-  hard-code them.
+  email, throttles, budget, Anthropic federation IDs and the screening modes (`screeningMode` for photos;
+  from M5, `noteScreeningMode` for notes). The template and scripts never hard-code them.
 - **Template** `infra/stack.yaml`, with Conditions for prod-only resources:
   - S3 buckets and policies; OAC;
   - the CloudFront distribution, with a CloudFront Function (301 from `www` to the apex), a response headers
@@ -814,6 +927,19 @@ Re-check the terms before each season.
      exchange returns an opaque 401; the Console's **Workload identity → History** tab gives the reason:
      `match_subject_prefix` means the role ARN differs, an issuer mismatch means the URL differs from step 2,
      and `workspace_id_required` means the rule covers more than one workspace.
+  6. **Note screening (M5, §7.5):** the `api` role gets its own rule, since each rule matches one exact role.
+     - In the Console, add a rule per stage on the same issuer and service account,
+       `holiday-lights-<stage>-api`: subject `arn:aws:iam::<account>:role/holiday-lights-<stage>-api`
+       (the role already has that fixed name), exact; the same audience, workspace, scope and token
+       lifetime as the photo-processor's rule.
+     - Put its ID into `infra/params/<stage>.json` as `anthropicApiFederationRuleId`. The organization and
+       service account IDs are shared with the photo-processor.
+     - *Unverified:* that two rules can name the same service account. If the Console refuses, make a
+       second service account `holiday-lights-<stage>-api` in the `holiday-lights` workspace and add its ID
+       as `anthropicApiServiceAccountId`.
+     - The stage's first M5 deploy runs `noteScreeningMode: off`, which behaves as before M5. After the
+       sample-notes run (§7.5), set `noteScreeningMode: claude`, redeploy, and post one test note (a paid
+       call). Failed exchanges show in the same **History** tab.
   - Billing: usage counts against the `holiday-lights` workspace and is paid from the Max plan's monthly API
     credits. Auto-reload stays off and the workspace has a monthly spend limit, so the most it can spend is
     the credits on hand.
@@ -833,6 +959,8 @@ Re-check the terms before each season.
   - `scripts/moderate`: the owner CLI (§7.4).
   - `scripts/compare-models <folder>`: the side-by-side screening model run (§7.2); asks before its paid
     calls.
+  - `scripts/screen-note-samples <file>`: the note screening run on labeled sample notes (§7.5, M5); asks
+    before its paid calls.
   - `scripts/setup-dev` (Python venv and Node tools), `scripts/check` (every static check and unit test),
     `scripts/lock-deps` (recompile the pinned requirement files). Tool caches stay in `.cache/`.
 - Deploys are run by hand by the owner; there is no CI deploy. CI can come later, for lint and tests only.
@@ -855,6 +983,8 @@ Re-check the terms before each season.
       the credits. That's why Opus would run with a cap of 150, about $90 at worst.
     - measured in the side-by-side run (2026-12-08): about $0.25 per 1,000 photos on Haiku and $10 on Opus,
       so Haiku's worst month is about $4.
+    - notes, from M5 (§7.5): about 800 input and 100–300 output tokens each on Haiku 5.5, under $0.25 per
+      1,000 notes; a worst month at the daily cap of 1,000 (30,000 notes) is under $7.
 
 ## 10. Security
 
@@ -867,7 +997,7 @@ Re-check the terms before each season.
 - Per-client rate limits (§6), keyed on HMAC-SHA256(salt, IP). The salt is rotated each season and raw IPs
   are not stored.
 - Size and type limits; unknown fields rejected.
-- Photos screened before they appear (§7.2).
+- Photos screened before they appear (§7.2); from M5, notes too (§7.5).
 - Reports go to the owner by SNS email; the owner CLI hides, deletes and blocks.
 - A blocked client hash gets 403 on every POST (geocode, add display, add note, report, and photo uploads
   from M3) before anything is counted. Reading the map still works. A block lasts until it's removed, or in
@@ -921,10 +1051,12 @@ Re-check the terms before each season.
 
 - Every Google key and app secret is in Secrets Manager (§9). Nothing secret is in the repo, templates,
   `config.js` source or logs; the browser key appears only in the deployed `config.js`.
-- Claude uses Workload Identity Federation: there is no Anthropic API key anywhere, and the federation rule
-  matches only the exact photo-processor role ARN.
-- One role per function, with the actions and resources in §7; no wildcards except object prefixes and the
-  processor's `sts:GetWebIdentityToken`, which Anthropic's AWS guide grants on `*`.
+- Claude uses Workload Identity Federation: there is no Anthropic API key anywhere, and each federation
+  rule matches one exact role ARN: the photo-processor's, and from M5 the `api` role's (§9).
+- One role per function, with the actions and resources in §7; no wildcards except object prefixes and
+  `sts:GetWebIdentityToken` (the processor's, and from M5 the `api` role's), which Anthropic's AWS guide
+  grants on `*`. With it the `api` Lambda can spend Claude credits, bounded by the note daily cap (§7.5)
+  and the workspace's monthly spend limit (§9).
 - Buckets private; CloudFront reads them through OAC; Block Public Access on.
 
 ### 10.5 Content and privacy
@@ -935,7 +1067,8 @@ Re-check the terms before each season.
 - Home addresses: most displays are private homes, often added by someone else. The info panel explains
   this, and "This is my home — please remove it" is a report reason that the owner acts on promptly.
 - The privacy note lists what is collected (locations, notes, photos, hashed IPs for rate limits) and the
-  third parties involved (Google Maps; Anthropic for photo screening).
+  third parties involved (Google Maps; Anthropic for photo screening, and from M5 note screening, so the
+  info panel's privacy note changes with it).
 - Dependencies pinned: exact versions in Python; no third-party JS except Google Maps; anything vendored is
   pinned with SRI.
 
@@ -961,9 +1094,14 @@ scheduled job.
     (`reasons`, `thinking`), since they can hold any text. They are Claude's words about the photo and
     may quote text in it; the owner accepted that for the logs (2026-12-08), which only the owner can read.
     Claude's raw answer is still never logged when it fails the checks.
+  - Note screening (from M5, §7.5), one line per note: note ID (or none for a rejected note, which isn't
+    saved), length, decision, category, basis, latency and tokens. Unlike photos, Claude's reasons are
+    not logged: about a note they would repeat its text, which is logged by length only. They are kept on
+    the held note's item for the CLI instead.
   - DynamoDB writes: operation and item key (not the item).
   - S3: presign (photo ID, key), copy and delete (key).
-  - State changes: photo `pending → approved | rejected | review`; display `visible → hidden`.
+  - State changes: photo `pending → approved | rejected | review`; display `visible → hidden`; from M5, a
+    note saved `hidden` because screening held it.
   - Authorization: origin check allowed or denied; rate limit allowed or denied with counts; blocked client.
   - SNS publishes: topic and message ID.
 - **Never logged:** API keys, secret values, identity tokens, raw IPs, request bodies, image bytes. Notes are
@@ -986,7 +1124,9 @@ scheduled job.
   - any throttle of the `api` or `geocode-refresh` Lambda, which means it reached its reserved concurrency
     (§7.1);
   - `GoogleErrors` ≥5 in 15 minutes;
-  - from M3: any processor error or throttle; `ScreeningErrors` ≥3 in an hour.
+  - from M3: any processor error or throttle; `ScreeningErrors` ≥3 in an hour. From M5 the `api` Lambda
+    counts note screening failures in the same metric, so the alarm covers both; no new metrics, since
+    note outcomes are in the logs and in `scripts/moderate recent`.
 
   Plus an AWS Budget of $10/month with alerts at 50%, 90% and 100%.
 - **Dashboard** `holiday-lights-<stage>` (added 2026-12-08; the stack's `DashboardUrl` output links to it):
@@ -1109,6 +1249,17 @@ replaced by fakes passed in at the boundary; an injected clock; no real network 
 - Nearby duplicates: listed per candidate, nearest first; never the candidate itself or a hidden display.
 - Owner CLI: every command against a moto table, including the confirmation before a delete. Photo deletes
   (one photo, or a display with photos) remove the S3 objects and request the CloudFront invalidation.
+  - From M5: map and photo links resolve to the right IDs and season; a link to another stage's site, or
+    one of another shape, is refused; `find`, `recent` and `notes` list the right items, newest first where
+    stated; the printed commands parse back to the same IDs.
+- Note screening (M5), with a fake screener:
+  - approve → published; reject → 422 with nothing written, and no display created by
+    `POST /api/displays`; review → saved hidden with its screening record and one owner notice;
+  - a refusal, `max_tokens` stop, timeout, error or invalid output → held, counted in `ScreeningErrors`,
+    no notice; past the daily cap → held without a call;
+  - an answer that contradicts its category → review;
+  - `off` mode makes no call; a held note doesn't count in the map's counts or summary;
+  - the note's text and Claude's reasons never appear in captured logs.
 - The template and the code name the same routes, alarm metrics and handlers (`tests/test_infra.py`).
 - Logging:
   - entry and exit lines pair up with the correlation ID and `duration_ms`;
@@ -1140,9 +1291,9 @@ replaced by fakes passed in at the boundary; an injected clock; no real network 
 Tests that write data run in dev only and clean up with the CLI.
 
 **Live screening runs cost money.** Unit tests use a fake screener and never call Claude. The calls that do
-are the side-by-side model run in §7.2 (on the owner's machine, with sample photos only) and the end-to-end
-check in §9 (in dev). Each needs the owner's yes, even under an approval override, and each reports its
-tokens and cost.
+are the side-by-side model run in §7.2 (on the owner's machine, with sample photos only), the sample-notes
+run in §7.5 (likewise), and the end-to-end checks in §9 (in dev). Each needs the owner's yes, even under
+an approval override, and each reports its tokens and cost.
 
 **Manual checks** on iPhone Safari and Android Chrome:
 
@@ -1235,6 +1386,19 @@ tokens and cost.
     stops from is optional. Marker clustering isn't needed at about 50 displays a season;
   - Turnstile or WAF if there's abuse;
   - CI for lint and tests.
+- **M5 — Note screening and easier moderation** (decided 2026-12-09; branch
+  `note-screening-and-moderation`):
+  - [ ] Owner CLI (§7.4): site links in place of IDs, `find`, `recent`, `notes`, and ready-to-paste
+    commands in `show`. First, since it needs no deploy or Console work.
+  - [ ] Owner: the `holiday-lights-dev-api` and `holiday-lights-prod-api` federation rules, their IDs in
+    the params files (§9 step 6).
+  - [ ] Note screening in the `api` Lambda (§7.5): `note_screening.py`, the routes, the note's screening
+    record, the daily cap, owner notices; the template's `noteScreeningMode` and rule ID parameters, the
+    `api` role's `sts:GetWebIdentityToken`, the 15 s timeout; each stage starts in `off`.
+  - [ ] Frontend: the held and rejected messages in the add sheet and panel (§5.3, §5.4), the 20 s request
+    timeout, the privacy note naming Anthropic for notes.
+  - [ ] Sample-notes run (§7.5), paid, with the owner's yes.
+  - [ ] Dev: `claude` mode, a test note through Workload Identity; then prod.
 
 ## 15. Open Questions & Decisions
 
@@ -1248,7 +1412,7 @@ tokens and cost.
 | Credit | 360 Balanced Living, https://360balancedliving.com |
 | Intro text | The original, edited and signed "360 Balanced Living" (§5.2); no social links |
 | Keys and secrets | Google keys and app secrets in Secrets Manager |
-| Claude access | Workload Identity Federation from the photo-processor role; no Anthropic API key |
+| Claude access | Workload Identity Federation from the photo-processor role, and from M5 the `api` role, one rule each; no Anthropic API key |
 | Claude billing | The Max plan's $100/month API credits; auto-reload off; workspace spend limit |
 | Photo screening | Claude Haiku 5.5 at effort `low`, confirmed against Opus 5.5 by the side-by-side run (2026-12-08), with a daily cap of 500: display check, usability, safety and caption in one asynchronous call; no server-side fallbacks (§7.2) |
 | Screening modes | `claude` and `manual`; `rekognition` dropped |
@@ -1265,7 +1429,8 @@ tokens and cost.
 | Google content | Place IDs kept; coordinates refreshed within 30 days; addresses not stored |
 | Season | July–June in Hawaiʻi time |
 | Season window for adds | None |
-| Notes | Published immediately; reports remove them |
+| Notes | *Changed 2026-12-09 (M5):* screened by Claude Haiku 5.5 in the `api` Lambda before they're saved: published, refused with nothing saved, or held hidden for the owner, with an email holding the note's text; reports still remove them (§7.5). Until M5 they were published at once |
+| Moderation | Owner CLI only, no admin web page; from M5 it takes site links in place of IDs, finds notes and photos by text or date, and prints ready-to-paste commands (§7.4) |
 | Past seasons | Kept and viewable |
 | Bot protection | Rate limits only; Turnstile or WAF only if abuse appears |
 | Map style | `holiday-lights-dark` in the Map ID's Dark slot; map always created with `colorScheme: DARK` |
