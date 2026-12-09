@@ -1,4 +1,6 @@
-/* Brand tokens (360 Balanced Living, 2026 palette) and self-hosted fonts (OFL). */
+/* Design tokens: colours named by role, so a palette change touches only this file (PLAN §5.6), and
+   self-hosted fonts (OFL). Palette "Evergreen" (2026-12-08): pale green surfaces, forest-green structure,
+   red for what you can press, gold for light. */
 
 @font-face {
   font-family: 'Lato';
@@ -25,15 +27,26 @@
 }
 
 :root {
-  --navy: #1f3b4d;
-  --terracotta: #c2483a;
-  --terracotta-hover: #a23a2e;
-  --gold: #d9a02c;
-  --cream: #fbf8f2;
-  --gray: #555;
-  --white: #fff;
-  --error: #a83232;
-  --line: rgb(31 59 77 / 15%);
+  --color-brand: #1b4332;          /* forest: top bar, headings, labels, borders, outline buttons, focus outline */
+  --color-surface: #e9f3eb;        /* mint: cards, panels, sheets, dialogs; text on the top bar and toasts */
+  --color-text: #34443a;           /* ink: body text */
+  --color-action: #b91c2e;         /* red: primary buttons, "+ Add lights", links */
+  --color-action-hover: #8e1522;
+  --color-accent: #d9a02c;         /* gold: trees, season label, focus band */
+  --color-input-border: #2d6a4f;   /* pine */
+  --color-white: #fff;
+  --color-error: #a83232;
+  --color-line: rgb(27 67 50 / 18%);
+  --color-backdrop: rgb(6 20 12 / 62%);
+  --color-glow: rgb(217 160 44 / 70%);            /* gold glow around each tree */
+  --color-glow-selected: rgb(233 243 235 / 90%);  /* mint glow around the selected tree */
+
+  /* The string of lights under the top bar: decoration only. */
+  --bulb-red: #ff5a6a;
+  --bulb-gold: #ffd166;
+  --bulb-white: #fff8e7;
+  --bulb-green: #74d68a;
+
   --shadow: 0 6px 24px rgb(0 0 0 / 35%);
 
   --font-body: 'Lato', system-ui, -apple-system, 'Segoe UI', sans-serif;

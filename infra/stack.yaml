@@ -154,7 +154,7 @@ Mappings:
       # Keeps a backlog from using up the Geocoding daily cap (500) that visitors share.
       MaxLookupsPerRun: '300'
     Screening:
-      # PLAN 7.2: Haiku 5.5, to be confirmed by the side-by-side run against Opus 5.5 before it's relied on.
+      # PLAN 7.2: Haiku 5.5, confirmed by the side-by-side run against Opus 5.5 (2026-12-08).
       Model: claude-haiku-5-5
       # Claude calls a day (Hawaiʻi time); past it, photos go to review without a call.
       DailyCap: '500'

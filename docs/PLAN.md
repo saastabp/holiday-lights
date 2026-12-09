@@ -169,16 +169,17 @@ Request flows:
 
 ### 5.2 Layout
 
-- Header bar (navy) with the 360 Balanced Living nav logo (`360-balanced-living-logo-NAV-darkbg.svg`), the
-  title "Kauaʻi Holiday Lights" and an info button.
+- Header bar (forest green, with a string of lights along its bottom edge) with the 360 Balanced Living nav
+  logo (`360-balanced-living-logo-NAV-darkbg.svg`), the title "Kauaʻi Holiday Lights" and an info button.
 - Map filling the rest of the screen (`100dvh`). Centre (22.063879, -159.507757), zoom 10, the Map ID from
-  config, tilt and rotation off, panning limited to around Kauaʻi. Custom marker: our own tree SVG in brand
-  gold and terracotta (not the old emoji PNG).
+  config, tilt and rotation off, panning limited to around Kauaʻi. Custom marker: our own tree SVG, a gold
+  tree with red and warm-white lights and a forest outline (not the old emoji PNG).
 - **Night map:** the Map ID's Dark slot holds the `holiday-lights-dark` style (its Light slot is Google's
   default). The map is created with `colorScheme: DARK`, taken from `shared/settings.json`, so it is always
   dark whatever the phone's own setting. Changing that value to `FOLLOW_SYSTEM` would let it follow the
   device instead.
-- "Add lights" floating button (terracotta) that opens the add sheet.
+- "Add lights" floating button (red, with a white ring so it stands out on the night map) that opens the add
+  sheet.
 - Info panel, opened automatically on the first visit and from the info button afterwards:
   - intro text (below);
   - donate button → https://www.kauaifoodbank.org/ (Kauaʻi Independent Food Bank);
@@ -275,12 +276,32 @@ depend on them.
 
 ### 5.6 Brand
 
-- Colour tokens in `css/tokens.css`:
-  - navy `#1F3B4D`: header, headings;
-  - terracotta `#C2483A`: buttons, emphasis (hover `#A23A2E`); white text on it is 4.9:1, which passes AA;
-  - gold `#D9A02C`: accents, markers, borders; never body text on cream;
-  - cream `#FBF8F2`: panels;
-  - gray `#555`: body text.
+- Colour tokens in `css/tokens.css` are named by role, so a palette change touches only that file. The
+  "Evergreen" palette (2026-12-08) replaced the earlier cream and terracotta one: pale green surfaces,
+  forest-green structure, red for what can be pressed, gold for light.
+
+  | Token | Colour | Used for |
+  |---|---|---|
+  | `--color-brand` | forest `#1B4332` | top bar, headings, labels, frames, outline buttons, focus outline |
+  | `--color-surface` | mint `#E9F3EB` | card, panel, sheet and dialogs; text on the top bar and toasts |
+  | `--color-text` | ink `#34443A` | body text |
+  | `--color-action` | red `#B91C2E`, hover `#8E1522` | primary buttons, "+ Add lights", links; nothing decorative |
+  | `--color-accent` | gold `#D9A02C` | trees, season label, focus band; never text on mint (2.1:1) |
+  | `--color-input-border` | pine `#2D6A4F` | text field and select borders |
+  | `--color-error` | `#A83232` | error text and error toasts |
+  | `--bulb-*` | red, gold, white, green | the string of lights in the top bar (decoration only) |
+
+- Contrast (WCAG 2.2 AA). Text: white on red 6.4:1 (hover 9.2:1); red links on mint 5.7:1; forest on mint
+  9.8:1 and on white 11.1:1; ink on mint 9.1:1; mint on forest 9.8:1; gold on forest 4.8:1; error on mint
+  5.8:1; mint on the error toast 5.8:1. Non-text (3:1): pine input borders 6.4:1 on white; the focus ring's
+  forest outline 9.8:1 on mint and its gold band 6.3:1 on the night map; the white ring on "+ Add lights"
+  14.6:1 on the map, where red alone is 2.3:1.
+- Colour is never the only cue, for red–green colour blindness: primary buttons are solid red with white
+  text and secondary ones white with a forest outline, so they differ in lightness, not just hue; links stay
+  underlined.
+- `images/tree.svg` (the marker and the favicon) and the `theme-color` meta can't read CSS tokens, so they
+  carry the values written in: a forest outline, red `#B91C2E` and warm-white `#FFF8E7` lights on the gold
+  tree; `theme-color` `#1B4332`.
 - Fonts: Lato 400/700 for body text and Playfair Display for headings, self-hosted woff2 (OFL licence).
 - Logos copied from `ghl/assets/images/logos/` into `frontend/images/`.
 
@@ -1092,9 +1113,11 @@ tokens and cost.
 - Lighthouse mobile, aiming for 90+ on performance and accessibility. Run it from Chrome DevTools
   (Lighthouse tab, Mobile) on the deployed site; the project doesn't install the Lighthouse CLI.
 - Accessibility review (M2, against the code): labels, dialog names, keyboard paths and live regions were
-  in place. Every text colour pair passes WCAG AA, the lowest being terracotta links on cream at 4.6:1. The
-  gold focus ring was 2.2:1 on cream, under the 3:1 non-text minimum, so it became a two-tone navy and gold
-  ring.
+  in place, and every text colour pair passed WCAG AA. The gold focus ring was 2.2:1 on cream, under the 3:1
+  non-text minimum, so it became a two-tone ring. Rechecked for the Evergreen palette (2026-12-08, §5.6):
+  every text pair passes AA, the lowest being the gold season label on forest at 4.8:1; the ring is forest
+  and gold; input borders went from 2.0:1 to 6.4:1, and "+ Add lights" gained a white ring because red alone
+  is 2.3:1 on the night map.
 
 ## 14. Milestones
 
@@ -1179,7 +1202,7 @@ tokens and cost.
 | Keys and secrets | Google keys and app secrets in Secrets Manager |
 | Claude access | Workload Identity Federation from the photo-processor role; no Anthropic API key |
 | Claude billing | The Max plan's $100/month API credits; auto-reload off; workspace spend limit |
-| Photo screening | Claude Haiku 5.5 at effort `low` if it matches Opus 5.5 on a sample run, otherwise Opus 5.5 with a daily cap of 150: display check, usability, safety and caption in one asynchronous call; no server-side fallbacks (§7.2) |
+| Photo screening | Claude Haiku 5.5 at effort `low`, confirmed against Opus 5.5 by the side-by-side run (2026-12-08), with a daily cap of 500: display check, usability, safety and caption in one asynchronous call; no server-side fallbacks (§7.2) |
 | Screening modes | `claude` and `manual`; `rekognition` dropped |
 | Display summary | The first approved photo's caption, else the first note; worked out when read, never stored (§7.2) |
 | Photo upload size | Presigned POST with `content-length-range` 1 KB–5 MB (§8.2) |
@@ -1198,6 +1221,7 @@ tokens and cost.
 | Past seasons | Kept and viewable |
 | Bot protection | Rate limits only; Turnstile or WAF only if abuse appears |
 | Map style | `holiday-lights-dark` in the Map ID's Dark slot; map always created with `colorScheme: DARK` |
+| Colours | The Evergreen palette (2026-12-08): pale green surfaces, forest-green structure, red for actions, gold for light; tokens named by role (§5.6) |
 | Detail view | Card and panel on phones, tooltip and side panel on desktop (§5.4) |
 | Launch | As soon as possible, without photos (M1); photos follow (M3) |
 

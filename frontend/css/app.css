@@ -24,15 +24,15 @@ body {
   font-family: var(--font-body);
   font-size: 16px;
   line-height: 1.45;
-  color: var(--gray);
-  background: var(--navy);
+  color: var(--color-text);
+  background: var(--color-brand);
 }
 
 h1,
 h2,
 h3 {
   font-family: var(--font-heading);
-  color: var(--navy);
+  color: var(--color-brand);
   line-height: 1.2;
 }
 
@@ -47,20 +47,29 @@ h3 {
 }
 
 a {
-  color: var(--terracotta);
+  color: var(--color-action);
 }
 
-/* Two tones, so the ring shows on every surface (WCAG 1.4.11 needs 3:1): navy on the cream and white sheets
-   (11:1), gold bands on the navy top bar and the dark map (5:1). Gold alone was 2.2:1 on cream. */
+/* Two tones, so the ring shows on every surface (WCAG 1.4.11 needs 3:1): the forest outline on the mint and
+   white surfaces (9.8:1, 11:1), the gold bands on the forest top bar (4.8:1) and the night map (6.3:1).
+   Gold alone would be 2.1:1 on mint. */
 :focus-visible {
-  outline: 3px solid var(--navy);
+  outline: 3px solid var(--color-brand);
   outline-offset: 2px;
-  box-shadow: 0 0 0 7px var(--gold);
+  box-shadow: 0 0 0 7px var(--color-accent);
 }
 
 /* ---------------------------------------------------------------- top bar */
 
+/* A string of lights runs along the bottom of the bar: four bulb colours, each a repeating radial gradient set
+   one bulb along from the last. It is drawn in the bar's own background, so it needs no markup. */
 .topbar {
+  --garland-height: 10px;
+  --bulb-gap: 14px;
+  --bulb-repeat: calc(4 * var(--bulb-gap));
+  --bulb-radius: 2.6px;
+  --bulb-edge: 3.4px;
+
   flex: none;
   display: flex;
   align-items: center;
@@ -68,8 +77,18 @@ a {
   min-height: var(--topbar-height);
   padding: 0.4rem 0.75rem;
   padding-top: max(0.4rem, env(safe-area-inset-top));
-  background: var(--navy);
-  color: var(--cream);
+  padding-bottom: calc(0.4rem + var(--garland-height));
+  background:
+    radial-gradient(circle, var(--bulb-red) 0 var(--bulb-radius), transparent var(--bulb-edge))
+      0 100% / var(--bulb-repeat) var(--garland-height) repeat-x,
+    radial-gradient(circle, var(--bulb-gold) 0 var(--bulb-radius), transparent var(--bulb-edge))
+      var(--bulb-gap) 100% / var(--bulb-repeat) var(--garland-height) repeat-x,
+    radial-gradient(circle, var(--bulb-white) 0 var(--bulb-radius), transparent var(--bulb-edge))
+      calc(2 * var(--bulb-gap)) 100% / var(--bulb-repeat) var(--garland-height) repeat-x,
+    radial-gradient(circle, var(--bulb-green) 0 var(--bulb-radius), transparent var(--bulb-edge))
+      calc(3 * var(--bulb-gap)) 100% / var(--bulb-repeat) var(--garland-height) repeat-x,
+    var(--color-brand);
+  color: var(--color-surface);
 }
 
 .topbar__brand {
@@ -81,7 +100,7 @@ a {
   flex: 1;
   margin: 0;
   font-size: 1.15rem;
-  color: var(--cream);
+  color: var(--color-surface);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -89,7 +108,7 @@ a {
 
 .topbar__season {
   font-size: 0.85rem;
-  color: var(--gold);
+  color: var(--color-accent);
 }
 
 @media (max-width: 420px) {
@@ -114,14 +133,14 @@ a {
 .marker {
   display: block;
   line-height: 0;
-  filter: drop-shadow(0 0 6px rgb(217 160 44 / 70%));
+  filter: drop-shadow(0 0 6px var(--color-glow));
   transition: transform 0.15s ease;
   transform-origin: 50% 100%;
 }
 
 .marker--selected {
   transform: scale(1.35);
-  filter: drop-shadow(0 0 10px rgb(251 248 242 / 90%));
+  filter: drop-shadow(0 0 10px var(--color-glow-selected));
 }
 
 .marker--preview {
@@ -143,24 +162,24 @@ a {
   justify-content: center;
   min-height: 44px;
   padding: 0.5rem 1rem;
-  border: 2px solid var(--navy);
+  border: 2px solid var(--color-brand);
   border-radius: 999px;
-  background: var(--white);
-  color: var(--navy);
+  background: var(--color-white);
+  color: var(--color-brand);
   font: 700 0.95rem var(--font-body);
   text-decoration: none;
   cursor: pointer;
 }
 
 .button--primary {
-  border-color: var(--terracotta);
-  background: var(--terracotta);
-  color: var(--white);
+  border-color: var(--color-action);
+  background: var(--color-action);
+  color: var(--color-white);
 }
 
 .button--primary:hover {
-  border-color: var(--terracotta-hover);
-  background: var(--terracotta-hover);
+  border-color: var(--color-action-hover);
+  background: var(--color-action-hover);
 }
 
 .button:disabled {
@@ -175,16 +194,16 @@ a {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: var(--navy);
+  color: var(--color-brand);
   font: 700 1.4rem/1 var(--font-body);
   cursor: pointer;
 }
 
 .icon-button--light {
-  border: 2px solid var(--cream);
+  border: 2px solid var(--color-surface);
   width: 36px;
   height: 36px;
-  color: var(--cream);
+  color: var(--color-surface);
   font: italic 700 1.1rem/1 var(--font-heading);
 }
 
@@ -192,7 +211,7 @@ a {
   padding: 0.25rem 0;
   border: 0;
   background: none;
-  color: var(--terracotta);
+  color: var(--color-action);
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
@@ -208,22 +227,23 @@ a {
   bottom: calc(1.5rem + env(safe-area-inset-bottom));
   min-height: 52px;
   padding: 0 1.25rem;
-  border: 0;
+  /* Red alone is 2.3:1 against the night map; the white ring gives the button an edge (14.6:1). */
+  border: 2px solid var(--color-white);
   border-radius: 999px;
-  background: var(--terracotta);
-  color: var(--white);
+  background: var(--color-action);
+  color: var(--color-white);
   font: 700 1.05rem var(--font-body);
   box-shadow: var(--shadow);
   cursor: pointer;
 }
 
 .fab:hover {
-  background: var(--terracotta-hover);
+  background: var(--color-action-hover);
 }
 
 /* .fab's own shadow would replace the focus ring's gold band, which is what shows on the dark map. */
 .fab:focus-visible {
-  box-shadow: 0 0 0 7px var(--gold), var(--shadow);
+  box-shadow: 0 0 0 7px var(--color-accent), var(--shadow);
 }
 
 .row {
@@ -231,6 +251,19 @@ a {
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.75rem;
+}
+
+/* ---------------------------------------------------------------- framed surfaces */
+
+/* The card, the add sheet and the dialogs share a forest frame with a heavier top edge. Before their own rules,
+   so the sheet can drop its bottom edge on phones. */
+.card,
+.sheet,
+.modal {
+  --frame-width: 2px;
+
+  border: var(--frame-width) solid var(--color-brand);
+  border-top-width: calc(3 * var(--frame-width));
 }
 
 /* ---------------------------------------------------------------- card (bottom) */
@@ -241,9 +274,8 @@ a {
   right: 0.75rem;
   bottom: calc(0.75rem + env(safe-area-inset-bottom));
   padding: 1rem 1rem 0.9rem;
-  border-top: 4px solid var(--gold);
   border-radius: var(--radius);
-  background: var(--cream);
+  background: var(--color-surface);
   box-shadow: var(--shadow);
 }
 
@@ -264,7 +296,7 @@ a {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--navy);
+  color: var(--color-brand);
   font: 700 1.05rem var(--font-body);
   text-align: left;
   cursor: pointer;
@@ -304,7 +336,7 @@ a {
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: var(--cream);
+  background: var(--color-surface);
   z-index: 2;
 }
 
@@ -316,7 +348,7 @@ a {
   justify-content: space-between;
   gap: 0.5rem;
   padding: 1rem 0.75rem 0.5rem 1rem;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
 }
 
 .panel__title {
@@ -344,12 +376,12 @@ a {
 
 .note {
   padding: 0.6rem 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
 }
 
 .note__text {
   margin: 0;
-  color: var(--navy);
+  color: var(--color-brand);
   overflow-wrap: anywhere;
 }
 
@@ -387,13 +419,13 @@ a {
   width: 100%;
   height: 220px;
   border-radius: 10px;
-  background: var(--line);
+  background: var(--color-line);
   object-fit: cover;
 }
 
 .photo__caption {
   margin-top: 0.3rem;
-  color: var(--navy);
+  color: var(--color-brand);
   font-size: 0.9rem;
   overflow-wrap: anywhere;
 }
@@ -410,7 +442,7 @@ a {
   align-items: center;
   gap: 0.75rem;
   padding: 0.5rem 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
 }
 
 .upload__preview {
@@ -431,7 +463,7 @@ a {
 
 .upload__status {
   margin: 0;
-  color: var(--navy);
+  color: var(--color-brand);
   font-weight: 700;
 }
 
@@ -449,7 +481,7 @@ a {
 
 input[type='file'] {
   max-width: 100%;
-  color: var(--navy);
+  color: var(--color-brand);
   font: 0.95rem var(--font-body);
 }
 
@@ -475,6 +507,7 @@ input[type='file'] {
   .panel {
     inset: 0 auto 0 0;
     width: var(--panel-width);
+    border-right: 3px solid var(--color-brand);
     box-shadow: var(--shadow);
   }
 
@@ -491,7 +524,7 @@ label,
 legend {
   display: block;
   margin: 0.75rem 0 0.3rem;
-  color: var(--navy);
+  color: var(--color-brand);
   font-weight: 700;
 }
 
@@ -501,10 +534,11 @@ select {
   width: 100%;
   min-height: 44px;
   padding: 0.55rem 0.7rem;
-  border: 1px solid rgb(31 59 77 / 35%);
+  /* A control's edge needs 3:1 (WCAG 1.4.11): pine on white is 6.4:1. */
+  border: 1.5px solid var(--color-input-border);
   border-radius: 10px;
-  background: var(--white);
-  color: var(--navy);
+  background: var(--color-white);
+  color: var(--color-brand);
   font: 1rem var(--font-body);
 }
 
@@ -539,9 +573,9 @@ fieldset {
   margin: 0.25rem 0 0;
   padding: 0;
   list-style: none;
-  border: 1px solid var(--line);
+  border: 1px solid var(--color-line);
   border-radius: 10px;
-  background: var(--white);
+  background: var(--color-white);
   overflow: hidden;
 }
 
@@ -552,9 +586,9 @@ fieldset {
   min-height: 44px;
   padding: 0.6rem 0.75rem;
   border: 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
   background: none;
-  color: var(--navy);
+  color: var(--color-brand);
   font: 1rem var(--font-body);
   text-align: left;
   cursor: pointer;
@@ -564,7 +598,7 @@ fieldset {
 .choice:hover,
 .suggestion:focus-visible,
 .choice:focus-visible {
-  background: var(--cream);
+  background: var(--color-surface);
 }
 
 /* The list's rounded corners clip anything drawn outside its items, so their ring goes inside. */
@@ -576,7 +610,7 @@ fieldset {
 
 .confirm-address {
   margin: 0.25rem 0;
-  color: var(--navy);
+  color: var(--color-brand);
   font-weight: 700;
 }
 
@@ -594,7 +628,7 @@ fieldset {
 }
 
 .muted {
-  color: var(--gray);
+  color: var(--color-text);
   font-size: 0.9rem;
 }
 
@@ -604,7 +638,7 @@ fieldset {
 
 .error {
   margin: 0.75rem 0 0;
-  color: var(--error);
+  color: var(--color-error);
   font-weight: 700;
 }
 
@@ -619,10 +653,10 @@ fieldset {
   margin: 0;
   padding: 0 0 calc(1rem + env(safe-area-inset-bottom));
   overflow-y: auto;
-  border: 0;
-  border-top: 4px solid var(--gold);
+  /* On phones the sheet sits on the screen's bottom edge. */
+  border-bottom: 0;
   border-radius: var(--radius) var(--radius) 0 0;
-  background: var(--cream);
+  background: var(--color-surface);
   box-shadow: var(--shadow);
   z-index: 3;
 }
@@ -637,6 +671,7 @@ fieldset {
     inset: 1rem 1rem auto auto;
     width: var(--panel-width);
     max-height: calc(100% - 2rem);
+    border-bottom: var(--frame-width) solid var(--color-brand);
     border-radius: var(--radius);
   }
 }
@@ -647,15 +682,13 @@ fieldset {
   width: min(560px, calc(100% - 1.5rem));
   max-height: calc(100dvh - 2rem);
   padding: 0;
-  border: 0;
-  border-top: 4px solid var(--gold);
   border-radius: var(--radius);
-  background: var(--cream);
+  background: var(--color-surface);
   box-shadow: var(--shadow);
 }
 
 .modal::backdrop {
-  background: rgb(10 20 30 / 60%);
+  background: var(--color-backdrop);
 }
 
 .modal__body {
@@ -664,19 +697,19 @@ fieldset {
 
 .modal__footer {
   padding: 0.75rem 1rem 1rem;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--color-line);
 }
 
 .signature {
   font-family: var(--font-heading);
-  color: var(--navy);
+  color: var(--color-brand);
 }
 
 .credit {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: var(--gray);
+  color: var(--color-text);
   font-size: 0.85rem;
   text-decoration: none;
 }
@@ -700,13 +733,13 @@ fieldset {
   gap: 0.15rem;
   padding: 0.7rem 1rem;
   border-radius: 10px;
-  background: var(--navy);
-  color: var(--cream);
+  background: var(--color-brand);
+  color: var(--color-surface);
   box-shadow: var(--shadow);
 }
 
 .toast--error {
-  background: var(--error);
+  background: var(--color-error);
 }
 
 .toast__ref {
@@ -716,7 +749,7 @@ fieldset {
 
 .noscript {
   padding: 1rem;
-  color: var(--cream);
+  color: var(--color-surface);
 }
 
 @media (prefers-reduced-motion: reduce) {
