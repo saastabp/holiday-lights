@@ -1197,10 +1197,11 @@ tokens and cost.
   - tooling and tests: ruff, mypy, `tsc` checkJs, ESLint, cfn-lint, shellcheck; unit tests for the core
     paths;
   - checks: smoke tests on dev, then prod; a quick check on a phone.
-- **M2 — Right after launch:** *Status 2026-12-08: deployed to dev and prod; the refresh job ran by hand in
-  both. Lighthouse (PageSpeed Insights, §13) passed after adding the module preloads, the Maps preconnect
-  and Places loaded on first use: prod mobile 91 and 93 (88 before), desktop 98 and 97; dev mobile 91 and
-  95, desktop 97 and 98; accessibility 100 throughout.*
+- **M2 — Right after launch:** *Status 2026-12-08: done. Deployed to dev and prod; the refresh job ran by
+  hand in both, and every alarm is OK in both stages. The manual checks (§13) passed on iPhone Safari and
+  Android Chrome. Lighthouse (PageSpeed Insights, §13) passed after adding the module preloads, the Maps
+  preconnect and Places loaded on first use: prod mobile 91 and 93 (88 before), desktop 98 and 97; dev
+  mobile 91 and 95, desktop 97 and 98; accessibility 100 throughout.*
   - the geocode-refresh job. **Deadline:** it must be running within 25 days of the first prod entry, which
     is 2027-01-01 if launch is 2026-12-08;
   - the remaining alarms and metrics, the nearby-duplicate check, the block list and the full CLI;
