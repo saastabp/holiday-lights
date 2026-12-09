@@ -12,7 +12,7 @@ contributors and agents are in [AGENTS.md](AGENTS.md).
 
 ```
 frontend/   Static site: index.html, css/, js/ (ES modules, no build step), tests/ (node:test)
-backend/    The api, photo-processor and geocode-refresh Lambdas (holiday_lights/), the owner CLI
+backend/    The api, photo-processor, geocode-refresh and dashboard-widget Lambdas (holiday_lights/), the owner CLI
             (scripts/moderate.py), the screening model comparison (scripts/compare_models.py), tests;
             requirements-layer.txt is the processor's Pillow layer
 infra/      CloudFormation: artifacts.yaml, stack.yaml, params/<stage>.json

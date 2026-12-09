@@ -45,6 +45,9 @@ S3_EVENT_SOURCE = "aws:s3"
 # A day's screening counter outlives its day a little, then TTL removes it.
 CAP_COUNTER_KEEP_DAYS = 2
 NOTICE_SUBJECT = "Holiday Lights ({stage}): {what}"
+# Logged for Claude's three readings when there was no valid answer (manual mode, the daily cap, a failure).
+NO_FLAG = "-"
+REASONS_SEPARATOR = "; "
 
 
 class Outcome(StrEnum):
@@ -198,6 +201,18 @@ def _approve(
     return _reject(ctx, season, photo, keys, record)
 
 
+def _result_details(result: ScreeningResult) -> dict[str, str]:
+    """Return a result's free text as extra log attributes, which Lambda's JSON log format writes as keys.
+
+    Reasons and the thinking summary can hold any text, so they go in keys of their own rather than in the
+    ``key=value`` message; the dashboard reads them from there (PLAN §11).
+    """
+    details = {"reasons": REASONS_SEPARATOR.join(result.reasons)}
+    if result.thinking is not None:
+        details["thinking"] = result.thinking
+    return details
+
+
 def _screen_and_act(ctx: ProcessorContext, season: int, photo: Photo, keys: PhotoKeys) -> Outcome:
     """Read, check and re-encode the upload, screen it, and act on the decision."""
     limits = ctx.config.shared.limits
@@ -214,13 +229,20 @@ def _screen_and_act(ctx: ProcessorContext, season: int, photo: Photo, keys: Phot
         logger.info("photo.invalid photo_id=%s reason=%s", photo.photo_id, exc)
         return _reject(ctx, season, photo, keys, Screening(mode, None, Decision.REJECT, (str(exc),)))
     result = _screen(ctx, season, processed.screening)
+    flags = result.flags
+    readings: tuple[object, ...] = (NO_FLAG,) * 3
+    if flags is not None:
+        readings = (flags.holiday_display, flags.usable, flags.people_prominent)
     logger.info(
-        "screening.result photo_id=%s mode=%s model=%s decision=%s basis=%s",
+        "screening.result photo_id=%s mode=%s model=%s decision=%s basis=%s holiday_display=%s usable=%s "
+        "people_prominent=%s",
         photo.photo_id,
         result.mode,
         result.model,
         result.decision,
         result.basis,
+        *readings,
+        extra=_result_details(result),
     )
     if result.basis is Basis.FAILED:
         ctx.metrics.count(Metric.SCREENING_ERRORS)

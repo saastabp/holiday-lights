@@ -1,6 +1,6 @@
 # Kauaʻi Holiday Lights — Architecture
 
-How the pieces fit: a static frontend and a JSON API behind one CloudFront distribution, three Python
+How the pieces fit: a static frontend and a JSON API behind one CloudFront distribution, four Python
 Lambdas, one DynamoDB table, two S3 buckets, and the outside services they call (Google Maps Platform and
 the Claude API).
 
@@ -52,13 +52,14 @@ API share one origin, one certificate and one set of security headers (PLAN §4)
 | Lambda `api` | Every route: validation, rate limits, geocoding, presigning uploads, reports | §7.1 |
 | Lambda `photo-processor` | Pillow re-encode, Claude screening (Haiku 5.5), publish or hold | §7.2 |
 | Lambda `geocode-refresh` | Daily coordinate refresh, so stored coordinates are never older than 30 days | §7.3 |
+| Lambda `dashboard-widget` | The dashboard's "Recent new displays" custom widget: reads the table, returns HTML with links | §11 |
 | DynamoDB table | Displays, notes, photos, reports, rate counters, blocks and the daily screening count, in a single on-demand table with point-in-time recovery | §8.1 |
 | Secrets Manager | `holiday-lights/<stage>/google` (server key) and `holiday-lights/<stage>/app` (`originVerify`, `ipHashSalt`) | §9, §10.4 |
 | AWS STS | Signed identity tokens for the processor's role (Workload Identity Federation to Anthropic) | §3.3, §7.2, §9 |
 | CloudWatch, SNS, Budgets | Alarms, the alert topic (alarms, reports and notices) and the monthly budget, all emailing the owner | §9, §11 |
 | CloudFormation + artifacts bucket | `holiday-lights-<stage>` stack; code and layer zips from `infra/artifacts.yaml` | §9 |
 
-The three Lambdas share one code package (Python 3.13, arm64) with a handler each; only the processor
+The four Lambdas share one code package (Python 3.13, arm64) with a handler each; only the processor
 loads the Pillow layer. `scripts/moderate` is the owner's CLI and runs on the owner's machine, not in AWS
 (PLAN §7.4).
 
@@ -104,7 +105,9 @@ frontend are in `shared/settings.json`.
   missed refresh. They publish to the SNS alert topic, which emails the owner.
 - A CloudWatch dashboard per stage, `holiday-lights-<stage>`, tracks map additions and photo screening.
   Its tiles total the custom metrics, and its Logs Insights tables list each day's additions and
-  screening outcomes in Hawaiʻi time (PLAN §11). The stack's `DashboardUrl` output links to it.
+  screening outcomes in Hawaiʻi time, with Claude's readings, reasons and a summary of its thinking for
+  each photo. The `dashboard-widget` Lambda lists recent displays with links to their items, the map and
+  their photos (PLAN §11). The stack's `DashboardUrl` output links to it.
 - An AWS Budget emails at 50, 90 and 100 % of the monthly amount.
 - Claude screening costs about $0.25 per 1,000 photos on Haiku 5.5, capped at 500 screenings a day
   (PLAN §7.2, §9).

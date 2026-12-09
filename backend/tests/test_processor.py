@@ -6,7 +6,7 @@ import logging
 import re
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any
 
@@ -19,7 +19,14 @@ from holiday_lights.context import ProcessorContext
 from holiday_lights.media import MediaBucket, photo_keys
 from holiday_lights.obs import Metrics
 from holiday_lights.processor import Outcome, handle_event
-from holiday_lights.screening import Basis, Decision, ManualScreener, Screener, ScreeningResult
+from holiday_lights.screening import (
+    Basis,
+    Decision,
+    ManualScreener,
+    Screener,
+    ScreeningFlags,
+    ScreeningResult,
+)
 from holiday_lights.store import (
     SCREENING_CAP_PK,
     Coordinates,
@@ -374,6 +381,41 @@ def test_entry_and_exit_logs_pair_with_the_photo_correlation_id(pctx, store, clo
     assert f"place_id={PLACE_ID}" in start[0]
     assert correlation in end[0]
     assert re.search(r"status=approved duration_ms=\d+", end[0])
+
+
+def result_record(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
+    (record,) = [r for r in caplog.records if r.getMessage().startswith("screening.result ")]
+    return record
+
+
+def test_the_result_line_carries_claudes_readings_reasons_and_thinking(
+    pctx, store, clock, display, screener, caplog
+):
+    caplog.set_level(logging.INFO)
+    flags = ScreeningFlags(holiday_display=True, usable=False, people_prominent=False)
+    screener.result = replace(claude(Decision.REVIEW), flags=flags, thinking="The mesh blurs it.")
+    run(pctx, upload(store, clock))
+    record = result_record(caplog)
+    assert "decision=review basis=model holiday_display=True usable=False people_prominent=False" in (
+        record.getMessage()
+    )
+    # Free text goes in JSON keys of its own (Lambda's JSON log format writes extra attributes as keys).
+    assert record.reasons == "said review"  # type: ignore[attr-defined]
+    assert record.thinking == "The mesh blurs it."  # type: ignore[attr-defined]
+
+
+def test_a_result_without_an_answer_logs_no_readings_and_no_thinking(
+    store, media, topic_arn, clock, shared, metric_lines, display, caplog
+):
+    caplog.set_level(logging.INFO)
+    ctx = processor_ctx(
+        store, media, ManualScreener(), topic_arn, clock, shared, metric_lines, ScreeningMode.MANUAL
+    )
+    run(ctx, upload(store, clock))
+    record = result_record(caplog)
+    assert "holiday_display=- usable=- people_prominent=-" in record.getMessage()
+    assert record.reasons == "manual screening mode"  # type: ignore[attr-defined]
+    assert not hasattr(record, "thinking")
 
 
 def test_a_failure_that_stops_even_the_review_reaches_lambda(pctx, store, clock, display, screener, caplog):

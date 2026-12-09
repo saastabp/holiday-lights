@@ -12,7 +12,8 @@ Plain CloudFormation, deployed by the scripts in `scripts/` (PLAN §9). Deploys 
   review copies and approved photos), CloudFront (the site, `/photos/*` and `/api/*`; security headers,
   CSP, `www` redirect in prod), HTTP API, the `api` Lambda, the `photo-processor` Lambda with its Pillow
   layer, the daily `geocode-refresh` Lambda and its schedule, DynamoDB table, SNS alerts, alarms, the
-  CloudWatch dashboard (output `DashboardUrl`) and, in prod, the AWS Budget. Values that are the same in
+  CloudWatch dashboard (output `DashboardUrl`) with the `dashboard-widget` Lambda behind its "Recent new
+  displays" table and, in prod, the AWS Budget. Values that are the same in
   every stage (the metrics namespace, the refresh schedule and limits, the screening model and daily cap,
   the media expiry days, the dashboard's Hawaiʻi time offset) are in its `Fixed` mapping.
 - `params/<stage>.json`: every value that differs by stage. `scripts/deploy-infra` passes each one as a

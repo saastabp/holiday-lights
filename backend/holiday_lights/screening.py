@@ -10,12 +10,18 @@ import base64
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Protocol
 
 import anthropic
-from anthropic.types import OutputConfigParam, TextBlock, UserMessageParam
+from anthropic.types import (
+    OutputConfigParam,
+    TextBlock,
+    ThinkingBlock,
+    ThinkingConfigAdaptiveParam,
+    UserMessageParam,
+)
 from botocore.exceptions import BotoCoreError, ClientError
 
 from holiday_lights.config import ScreeningMode
@@ -34,6 +40,13 @@ REASON_MAX_CHARS = 200
 # request also sets effort "low" (PLAN §7.2) and sends the photo as "image/jpeg"; both are literal types
 # in the SDK, so they are written in place.
 MAX_TOKENS = 2048
+# Haiku 5.5 thinks before it answers (adaptive thinking is on by default) but returns the thinking text
+# empty. "summarized" returns a summary of it, which the processor logs so the owner can see how a decision
+# was reached (PLAN §7.2, §11). It is a summary, never the reasoning itself, and asking for it changes only
+# what comes back, not the thinking.
+THINKING: ThinkingConfigAdaptiveParam = {"type": "adaptive", "display": "summarized"}
+# Keeps the summary to one readable cell in the dashboard's table.
+THINKING_LOG_MAX_CHARS = 1000
 STOP_END_TURN = "end_turn"
 STOP_REFUSAL = "refusal"
 
@@ -105,6 +118,25 @@ class Basis(StrEnum):
 
 
 @dataclass(frozen=True)
+class ScreeningFlags:
+    """Claude's three yes/no readings of a photo, which the decision must agree with.
+
+    Parameters
+    ----------
+    holiday_display : bool
+        It shows holiday lights or decorations.
+    usable : bool
+        It is clear enough to show the display.
+    people_prominent : bool
+        People are its main subject.
+    """
+
+    holiday_display: bool
+    usable: bool
+    people_prominent: bool
+
+
+@dataclass(frozen=True)
 class ScreeningResult:
     """The outcome of screening one photo.
 
@@ -122,6 +154,10 @@ class ScreeningResult:
         The processor's screening mode.
     model : str or None
         The model asked, if one was.
+    flags : ScreeningFlags or None, optional
+        Claude's readings, when it gave a valid answer.
+    thinking : str or None, optional
+        A summary of Claude's thinking, when it returned one; logged, never stored or shown.
     """
 
     decision: Decision
@@ -130,6 +166,8 @@ class ScreeningResult:
     caption: str | None
     mode: ScreeningMode
     model: str | None
+    flags: ScreeningFlags | None = None
+    thinking: str | None = None
 
     @property
     def notify_owner(self) -> bool:
@@ -207,9 +245,7 @@ class _Answer:
     decision: Decision
     reasons: tuple[str, ...]
     caption: str
-    is_holiday_display: bool
-    usable: bool
-    people_prominent: bool
+    flags: ScreeningFlags
 
 
 def _parse_answer(text: str) -> _Answer | None:
@@ -239,9 +275,7 @@ def _parse_answer(text: str) -> _Answer | None:
         decision=Decision(data["decision"]),
         reasons=tuple(reason for reason in cleaned if reason)[:MAX_REASONS],
         caption=caption,
-        is_holiday_display=flags[0],
-        usable=flags[1],
-        people_prominent=flags[2],
+        flags=ScreeningFlags(holiday_display=flags[0], usable=flags[1], people_prominent=flags[2]),
     )
 
 
@@ -249,11 +283,17 @@ def _final_decision(answer: _Answer) -> tuple[Decision, tuple[str, ...]]:
     """Enforce the rules whatever Claude decided: people as the subject, or a contradiction, mean review."""
     if answer.decision is not Decision.APPROVE:
         return answer.decision, answer.reasons
-    if answer.people_prominent:
+    if answer.flags.people_prominent:
         return Decision.REVIEW, (*answer.reasons, "people are the main subject")
-    if not answer.is_holiday_display or not answer.usable:
+    if not answer.flags.holiday_display or not answer.flags.usable:
         return Decision.REVIEW, (*answer.reasons, "the answer contradicted itself")
     return Decision.APPROVE, answer.reasons
+
+
+def _thinking_summary(response: anthropic.types.Message) -> str | None:
+    """Return the summary of Claude's thinking on one line, cut for the log; None if it returned none."""
+    parts = (block.thinking for block in response.content if isinstance(block, ThinkingBlock))
+    return normalize_text(" ".join(parts))[:THINKING_LOG_MAX_CHARS] or None
 
 
 class ClaudeScreener:
@@ -272,10 +312,15 @@ class ClaudeScreener:
         self._model = model
 
     def _result(
-        self, decision: Decision, basis: Basis, reasons: tuple[str, ...], caption: str | None = None
+        self,
+        decision: Decision,
+        basis: Basis,
+        reasons: tuple[str, ...],
+        caption: str | None = None,
+        flags: ScreeningFlags | None = None,
     ) -> ScreeningResult:
         """Build a result in ``claude`` mode."""
-        return ScreeningResult(decision, basis, reasons, caption, ScreeningMode.CLAUDE, self._model)
+        return ScreeningResult(decision, basis, reasons, caption, ScreeningMode.CLAUDE, self._model, flags)
 
     def _failed(self, reason: str) -> ScreeningResult:
         """Return the fail-closed result: review, counted as a screening error."""
@@ -319,6 +364,7 @@ class ClaudeScreener:
                 max_tokens=MAX_TOKENS,
                 system=SYSTEM_PROMPT,
                 messages=[message],
+                thinking=THINKING,
                 output_config=output,
             )
         except (anthropic.AnthropicError, BotoCoreError, ClientError) as exc:
@@ -329,7 +375,7 @@ class ClaudeScreener:
                 elapsed_ms(started),
             )
             return self._failed(f"screening call failed ({type(exc).__name__})")
-        result = self._interpret(response)
+        result = replace(self._interpret(response), thinking=_thinking_summary(response))
         logger.info(
             "screening.call mode=claude model=%s decision=%s basis=%s stop_reason=%s latency_ms=%d "
             "input_tokens=%d output_tokens=%d request_id=%s",
@@ -361,4 +407,4 @@ class ClaudeScreener:
             logger.warning("screening.invalid_answer model=%s", self._model)
             return self._failed("answer failed the checks")
         decision, reasons = _final_decision(answer)
-        return self._result(decision, Basis.MODEL, reasons, answer.caption)
+        return self._result(decision, Basis.MODEL, reasons, answer.caption, answer.flags)

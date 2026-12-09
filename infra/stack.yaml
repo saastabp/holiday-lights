@@ -1316,6 +1316,77 @@ Resources:
 
   # ---------------------------------------------------------------- dashboard
 
+  # The dashboard's "Recent new displays" widget, a CloudWatch custom widget that returns HTML with links
+  # to each display's items, its place on the map and its photos (PLAN 11). CloudWatch invokes it with the
+  # viewer's own credentials, so it needs no invoke permission; its role only reads the table and signs
+  # temporary links to review copies.
+  DashboardWidgetLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-dashboard-widget
+      RetentionInDays: !FindInMap [Fixed, Logs, LambdaRetentionDays]
+
+  DashboardWidgetRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AWS::StackName}-dashboard-widget
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: dashboard-widget
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt DashboardWidgetLogGroup.Arn
+              - Sid: Table
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt Table.Arn
+              # A presigned link works only while its signer may read the object.
+              - Sid: ReviewCopyLinks
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${MediaBucket.Arn}/review/*
+
+  DashboardWidgetFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-dashboard-widget
+      Description: Kauai Holiday Lights dashboard widget (recent new displays, with links)
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: holiday_lights.handlers.dashboard_widget.handler
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt DashboardWidgetRole.Arn
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref CodeKey
+        S3ObjectVersion: !Ref CodeVersion
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref DashboardWidgetLogGroup
+        ApplicationLogLevel: !Ref LogLevel
+        SystemLogLevel: WARN
+      Environment:
+        Variables:
+          STAGE: !Ref Stage
+          TABLE_NAME: !Ref Table
+          MEDIA_BUCKET: !Ref MediaBucket
+          SITE_URL: !If
+            - HasDomain
+            - !Sub https://${DomainName}
+            - !Sub https://${Distribution.DomainName}
+          LOG_LEVEL: !Ref LogLevel
+
   # Map additions and photo screening (PLAN 11). The tiles total the custom metrics over the chosen time
   # range. The tables are Logs Insights queries over the Lambda logs: a metric's daily period starts at UTC
   # midnight (2 pm in Hawaiʻi), and only the logs carry each display's and photo's details.
@@ -1330,13 +1401,13 @@ Resources:
             "periodOverride": "inherit",
             "widgets": [
               {
-                "type": "text", "x": 0, "y": 0, "width": 24, "height": 3,
+                "type": "text", "x": 0, "y": 0, "width": 24, "height": 4,
                 "properties": {
-                  "markdown": "## Map additions and photo screening (${Stage})\nTiles total the time range picked at the top right. Tables come from the Lambda logs (kept ${LambdaRetentionDays} days) and show Hawaiʻi time. **basis**: `model` Claude decided, `refused` Claude declined, `failed` the call or processing failed, `daily_cap` the daily cap was reached, `manual` the stage screens manually. Photos held for review: `scripts/moderate --stage ${Stage} photos`."
+                  "markdown": "## Map additions and photo screening (${Stage})\nTiles total the time range picked at the top right. Tables come from the Lambda logs (kept ${LambdaRetentionDays} days) and show Hawaiʻi time. **Recent new displays** links each display's DynamoDB rows, its place on the map and its photos. **Recent screening results** shows Claude's three readings, its reasons and a summary of its thinking. **basis**: `model` Claude decided, `refused` Claude declined, `failed` the call or processing failed, `daily_cap` the daily cap was reached, `manual` the stage screens manually. Photos held for review: `scripts/moderate --stage ${Stage} photos`."
                 }
               },
               {
-                "type": "metric", "x": 0, "y": 3, "width": 24, "height": 3,
+                "type": "metric", "x": 0, "y": 4, "width": 24, "height": 3,
                 "properties": {
                   "title": "Map additions",
                   "view": "singleValue", "region": "${AWS::Region}", "stat": "Sum", "setPeriodToTimeRange": true,
@@ -1348,7 +1419,7 @@ Resources:
                 }
               },
               {
-                "type": "log", "x": 0, "y": 6, "width": 10, "height": 6,
+                "type": "log", "x": 0, "y": 7, "width": 8, "height": 8,
                 "properties": {
                   "title": "Additions by Hawaiʻi day",
                   "region": "${AWS::Region}", "view": "table",
@@ -1356,15 +1427,15 @@ Resources:
                 }
               },
               {
-                "type": "log", "x": 10, "y": 6, "width": 14, "height": 6,
+                "type": "custom", "x": 8, "y": 7, "width": 16, "height": 8,
                 "properties": {
                   "title": "Recent new displays",
-                  "region": "${AWS::Region}", "view": "table",
-                  "query": "SOURCE '${ApiLogGroup}' | filter message like /^store\\.put op=create_display / | parse message /place_id=(?<place_id>\\S+) with_note=(?<with_note>\\S+)/ | fields fromMillis(toMillis(@timestamp) - ${HawaiiOffsetMs}) as hst_time | sort @timestamp desc | display hst_time, place_id, with_note | limit 50"
+                  "endpoint": "${DashboardWidgetFunction.Arn}",
+                  "updateOn": {"refresh": true, "resize": false, "timeRange": true}
                 }
               },
               {
-                "type": "metric", "x": 0, "y": 12, "width": 24, "height": 3,
+                "type": "metric", "x": 0, "y": 15, "width": 24, "height": 3,
                 "properties": {
                   "title": "Photo screening",
                   "view": "singleValue", "region": "${AWS::Region}", "stat": "Sum", "setPeriodToTimeRange": true,
@@ -1379,7 +1450,7 @@ Resources:
                 }
               },
               {
-                "type": "log", "x": 0, "y": 15, "width": 10, "height": 6,
+                "type": "log", "x": 0, "y": 18, "width": 10, "height": 6,
                 "properties": {
                   "title": "Screening outcomes by Hawaiʻi day",
                   "region": "${AWS::Region}", "view": "table",
@@ -1387,15 +1458,15 @@ Resources:
                 }
               },
               {
-                "type": "log", "x": 10, "y": 15, "width": 14, "height": 6,
+                "type": "log", "x": 0, "y": 24, "width": 24, "height": 9,
                 "properties": {
                   "title": "Recent screening results",
                   "region": "${AWS::Region}", "view": "table",
-                  "query": "SOURCE '${ProcessorLogGroup}' | filter message like /^screening\\.result / | parse message /photo_id=(?<photo_id>\\S+) mode=(?<mode>\\S+) model=(?<model>\\S+) decision=(?<decision>\\S+) basis=(?<basis>\\S+)/ | fields fromMillis(toMillis(@timestamp) - ${HawaiiOffsetMs}) as hst_time | sort @timestamp desc | display hst_time, decision, basis, model, photo_id | limit 50"
+                  "query": "SOURCE '${ProcessorLogGroup}' | filter message like /^screening\\.result / | parse message /photo_id=(?<photo_id>\\S+) mode=(?<mode>\\S+) model=(?<model>\\S+) decision=(?<decision>\\S+) basis=(?<basis>\\S+)/ | parse message /holiday_display=(?<holiday_display>\\S+) usable=(?<usable>\\S+) people_prominent=(?<people_prominent>\\S+)/ | fields fromMillis(toMillis(@timestamp) - ${HawaiiOffsetMs}) as hst_time | sort @timestamp desc | display hst_time, decision, basis, holiday_display, usable, people_prominent, reasons, thinking, photo_id | limit 50"
                 }
               },
               {
-                "type": "log", "x": 0, "y": 21, "width": 24, "height": 5,
+                "type": "log", "x": 10, "y": 18, "width": 14, "height": 6,
                 "properties": {
                   "title": "Claude calls by Hawaiʻi day",
                   "region": "${AWS::Region}", "view": "table",

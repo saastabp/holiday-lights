@@ -19,11 +19,13 @@ from holiday_lights.alerts import Alerts
 from holiday_lights.config import (
     ApiConfig,
     ConfigError,
+    DashboardConfig,
     ProcessorConfig,
     RefreshConfig,
     RegionSettings,
     ScreeningMode,
     load_api_config,
+    load_dashboard_config,
     load_processor_config,
     load_refresh_config,
 )
@@ -237,6 +239,28 @@ class ProcessorContext:
         return moment.astimezone(ZoneInfo(self.config.shared.season.timezone)).date().isoformat()
 
 
+@dataclass(frozen=True)
+class DashboardContext:
+    """Everything the dashboard widget needs; tests build one against moto.
+
+    Parameters
+    ----------
+    config : DashboardConfig
+        Configuration.
+    store : Store
+        Table access (reads only).
+    media : MediaBucket
+        The media bucket, for temporary links to review copies.
+    clock : Callable[[], datetime]
+        Current time (UTC).
+    """
+
+    config: DashboardConfig
+    store: Store
+    media: MediaBucket
+    clock: Callable[[], datetime]
+
+
 def _google_geocoder(secrets: SecretCache, secret_id: str, region: RegionSettings) -> GoogleGeocoder:
     """Return the Geocoding client, reading the server key from the secret cache on each call."""
     return GoogleGeocoder(urllib3.PoolManager(), lambda: secrets.field(secret_id, GOOGLE_KEY_FIELD), region)
@@ -338,5 +362,28 @@ def build_processor_context() -> ProcessorContext:
         screener=screener,
         alerts=Alerts(session.client("sns", config=AWS_CLIENT_CONFIG), config.alert_topic_arn),
         metrics=Metrics(config.metrics_namespace, config.stage),
+        clock=utc_now,
+    )
+
+
+def build_dashboard_context() -> DashboardContext:
+    """Create the configuration and the AWS clients for the ``dashboard-widget`` Lambda.
+
+    Returns
+    -------
+    DashboardContext
+        The context, reused across invocations of one container.
+
+    Raises
+    ------
+    holiday_lights.config.ConfigError
+        If the environment or the settings file is invalid.
+    """
+    config = load_dashboard_config()
+    session = boto3.session.Session()
+    return DashboardContext(
+        config=config,
+        store=Store(session.client("dynamodb", config=AWS_CLIENT_CONFIG), config.table_name),
+        media=MediaBucket(session.client("s3", config=S3_CLIENT_CONFIG), config.media_bucket),
         clock=utc_now,
     )

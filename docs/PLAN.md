@@ -430,7 +430,7 @@ backend/
     errors.py           API error types and their HTTP mapping
     web.py              HTTP API event → Request; Response → proxy result
     router.py           origin check, routing, error mapping, the request log pair
-    context.py          each Lambda's shared clients (api, geocode-refresh), built once per container
+    context.py          each Lambda's shared clients, built once per container
     validation.py       request schemas and text normalisation
     secret_cache.py     Secrets Manager reads, cached 5 minutes
     alerts.py           SNS owner notices
@@ -444,8 +444,9 @@ backend/
     images.py           Pillow decode, re-encode, resize
     screening.py        photo screening interface + Claude and manual implementations
     claude_auth.py      Workload Identity credentials (STS token provider)
+    dashboard.py        the dashboard's "Recent new displays" custom widget (§11)
     routes/             displays.py, geocode.py, photos.py, reports.py, health.py, shapes.py (JSON shapes)
-    handlers/           api.py, photo_processor.py, geocode_refresh.py (entry points only)
+    handlers/           api.py, photo_processor.py, geocode_refresh.py, dashboard_widget.py (entry points)
   scripts/moderate.py   owner CLI (§7.4)
   scripts/compare_models.py   side-by-side screening model run (§7.2)
   tests/
@@ -507,6 +508,14 @@ shared/season-cases.json, text-cases.json   test cases both test suites run
     processor would before publishing.
 - **Screening (decided: Claude).** One Messages API call per photo, sending the 1024 px version, at effort
   `low`. Structured output: `{decision, reasons[], isHolidayDisplay, usable, peopleProminent, caption}`.
+  - **Thinking summary (added 2026-12-08):** Haiku 5.5 thinks before answering by default, but returns the
+    thinking text empty. The request sets `thinking: {type: "adaptive", display: "summarized"}`, so a
+    summary comes back. The processor logs it, cut to 1,000 characters, for the dashboard (§11). It is a
+    summary, not the reasoning itself. The full thinking is billed either way, so the summary costs
+    nothing extra: the owner's dev photo taken through a window screen came back `review` both ways, at
+    506 output tokens without the summary and 547 with it. The reasoning goes through this setting, not a
+    field in the JSON answer, because a request for reasoning in the answer can be refused as reasoning
+    extraction.
   - **Model** (`SCREENING_MODEL`): `claude-haiku-5-5`, confirmed by the side-by-side run of 2026-12-08 (result
     below).
     About 30 ordinary edge-case photos (a real display, not a display, too dark, blurry, people as the
@@ -763,7 +772,8 @@ Re-check the terms before each season.
     policy, cache policies (30 s for `GET /api/displays*`, none for other `/api/*`, the managed optimized
     policy for static files) and an origin request policy;
   - the HTTP API, its routes, stage, throttles and access logs;
-  - three Lambdas with their roles and log groups, and the Pillow layer;
+  - four Lambdas with their roles and log groups, and the Pillow layer;
+  - the CloudWatch dashboard (§11);
   - the DynamoDB table, the SNS topic and its email subscription, the Scheduler schedule, alarms and an AWS
     Budget. The budget filters on the `Project` tag, so that tag must be activated once as a cost allocation
     tag or the budget sees no spend. A tag key only appears in Billing → Cost allocation tags (User-defined)
@@ -834,7 +844,8 @@ Re-check the terms before each season.
     metrics at $0.30 a month, about $1 in all. A metric only costs in a month it's written to.
   - Dashboards: one per stage, inside the free tier of 3 per account (the account had none, 2026-12-08);
     each further one is $3 a month. Its log tables scan the logs on every view, at $0.005 per GB scanned:
-    under 1 MB a view so far.
+    under 1 MB a view so far. Its custom widget is one short Lambda call and one `Query` per view, inside
+    the free tiers.
   - Google: inside each service's free monthly usage at expected traffic, with daily caps (§10.3).
   - Claude (priced 2026-12-08, per million input/output tokens: Haiku 5.5 $0.10/$0.50, Opus 5.5 $4/$20),
     paid from the $100 monthly API credits. At about 2,000 input and 150–600 output tokens a photo (§7.2):
@@ -944,6 +955,11 @@ scheduled job.
 - **Key operations**, each on its own line:
   - Google calls: API, status, `latency_ms`; any URL logged has `key=` removed.
   - Screening calls: mode, model, decision, latency, input and output tokens.
+  - Screening results, one line per photo: decision, basis and Claude's three readings (holiday display,
+    usable, people prominent). Its reasons and its thinking summary go in JSON keys of their own
+    (`reasons`, `thinking`), since they can hold any text. They are Claude's words about the photo and
+    may quote text in it; the owner accepted that for the logs (2026-12-08), which only the owner can read.
+    Claude's raw answer is still never logged when it fails the checks.
   - DynamoDB writes: operation and item key (not the item).
   - S3: presign (photo ID, key), copy and delete (key).
   - State changes: photo `pending → approved | rejected | review`; display `visible → hidden`.
@@ -976,12 +992,18 @@ scheduled job.
   - tiles that total `DisplaysCreated`, `NotesCreated`, `RateLimited` and the photo and screening counts
     over the chosen time range, with the share of uploads Claude approved;
   - Logs Insights tables, in Hawaiʻi time: additions and screening outcomes (decision and basis) by day,
-    the latest new displays and screening results, and Claude's calls, latency and tokens by day.
+    Claude's calls, latency and tokens by day, and the latest screening results with Claude's three
+    readings, its reasons and its thinking summary;
+  - **Recent new displays**, a custom widget: the `dashboard-widget` Lambda reads the season's items
+    (`Query` only) and returns HTML listing each display added in the time range, newest first, with links
+    to its DynamoDB items in the console, its place on the map (`?d=`), each approved photo's public URL
+    and an hour-long signed link to each photo in review. It shows IDs, states, times and links only, never
+    a note or a caption, and escapes every value. CloudWatch invokes it with the viewer's own credentials.
+    The console's item link isn't documented by AWS, so it may need updating if the console changes.
 
   The tables read the logs rather than the metrics for two reasons. A metric's daily period starts at UTC
   midnight, which is 2 pm in Hawaiʻi. And only the logs say which display or photo each count belongs to.
-  The tables reach back as far as the logs are kept (90 days). Screening reasons are stored on the photo
-  item, not logged; `scripts/moderate photos` prints them for photos waiting for review.
+  The tables reach back as far as the logs are kept (90 days).
 - **Frontend:** a `log.js` wrapper (no bare `console.log`). Errors are shown with their correlation ID. No
   client telemetry at first.
 

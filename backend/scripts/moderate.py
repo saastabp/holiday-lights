@@ -31,6 +31,7 @@ import boto3
 from holiday_lights.config import load_shared_settings
 from holiday_lights.images import ImageRejectedError, process_photo
 from holiday_lights.media import (
+    REVIEW_LINK_SECONDS,
     S3_CLIENT_CONFIG,
     MediaBucket,
     ObjectMissingError,
@@ -75,8 +76,6 @@ HIDE_TARGETS = (DISPLAY, NOTE)
 DELETE_TARGETS = (DISPLAY, NOTE, PHOTO)
 CLIENT_HASH_PATTERN = re.compile(rf"[0-9a-f]{{{CLIENT_HASH_HEX_CHARS}}}")
 CONFIRM_ANSWERS = ("y", "yes")
-# How long the link to a photo waiting for review works.
-REVIEW_LINK_SECONDS = 3600
 # How the owner runs this CLI from the repository root; used in the commands it prints.
 SCRIPT = "scripts/moderate"
 # A note's or photo's key needs the display's place ID and its own ID.

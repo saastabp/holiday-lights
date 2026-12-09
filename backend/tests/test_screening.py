@@ -27,10 +27,12 @@ from holiday_lights.config import AnthropicIds, ConfigError, ScreeningMode
 from holiday_lights.screening import (
     CAPTION_MAX_CHARS,
     MAX_TOKENS,
+    THINKING_LOG_MAX_CHARS,
     Basis,
     ClaudeScreener,
     Decision,
     ManualScreener,
+    ScreeningFlags,
     daily_cap_result,
 )
 
@@ -53,8 +55,11 @@ def answer(**changes: object) -> str:
     return json.dumps(body)
 
 
-def message(text: str | None, stop_reason: str = "end_turn", **extra: object) -> Message:
-    content = [{"type": "text", "text": text}] if text is not None else []
+def message(
+    text: str | None, stop_reason: str = "end_turn", thinking: tuple[str, ...] = (), **extra: object
+) -> Message:
+    content = [{"type": "thinking", "thinking": summary, "signature": "sig"} for summary in thinking]
+    content += [{"type": "text", "text": text}] if text is not None else []
     built = Message.model_validate(
         {
             "id": "msg_test",
@@ -102,6 +107,8 @@ def test_request_shape():
     assert call["max_tokens"] == MAX_TOKENS
     assert call["output_config"]["effort"] == "low"
     assert call["output_config"]["format"]["type"] == "json_schema"
+    # Haiku thinks either way; this asks for a summary of it to come back for the log.
+    assert call["thinking"] == {"type": "adaptive", "display": "summarized"}
     image, text = call["messages"][0]["content"]
     assert image["source"] == {
         "type": "base64",
@@ -125,6 +132,7 @@ def test_each_model_decision(decision):
     assert result.model == MODEL
     assert result.notify_owner is (decision is Decision.REVIEW)
     assert result.record().decision == decision
+    assert result.flags == ScreeningFlags(holiday_display=True, usable=True, people_prominent=False)
 
 
 @pytest.mark.parametrize(
@@ -135,6 +143,28 @@ def test_an_approval_that_breaks_a_rule_goes_to_review(changes):
     result, _ = screen(message(answer(**changes)))
     assert result.decision is Decision.REVIEW
     assert result.basis is Basis.MODEL
+    assert result.flags is not None
+
+
+def test_thinking_summary_is_kept_on_one_line_and_cut_for_the_log():
+    summaries = ("The mesh blurs it,\n\nbut the lights show.", "Leaning review.")
+    result, _ = screen(message(answer(), thinking=summaries))
+    assert result.thinking == "The mesh blurs it, but the lights show. Leaning review."
+    long, _ = screen(message(answer(), thinking=("x" * (THINKING_LOG_MAX_CHARS + 50),)))
+    assert long.thinking == "x" * THINKING_LOG_MAX_CHARS
+
+
+@pytest.mark.parametrize("thinking", [(), ("",), (" \n ",)])
+def test_no_thinking_text_means_no_summary(thinking):
+    result, _ = screen(message(answer(), thinking=thinking))
+    assert result.thinking is None
+
+
+def test_a_failed_answer_keeps_its_thinking_but_has_no_flags():
+    result, _ = screen(message("not json", thinking=("Could not decide.",)))
+    assert (result.decision, result.basis) == (Decision.REVIEW, Basis.FAILED)
+    assert result.flags is None
+    assert result.thinking == "Could not decide."
 
 
 def test_refusal_goes_to_review_with_a_notice(caplog):

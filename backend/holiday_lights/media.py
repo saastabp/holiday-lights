@@ -29,6 +29,8 @@ UUID4_VERSION = 4
 UPLOAD_KEY_PARTS = 4
 # How long a browser has to start its upload (PLAN §8.2).
 PRESIGN_EXPIRES_SECONDS = 600
+# How long the owner's temporary link to a photo waiting for review works (moderate CLI, dashboard widget).
+REVIEW_LINK_SECONDS = 3600
 # Published photo keys never change, so browsers and CloudFront may keep them for a year.
 PHOTO_CACHE_CONTROL = "public, max-age=31536000, immutable"
 # SigV4 and virtual-hosted URLs give https://<bucket>.s3.<region>.amazonaws.com/, the origin the site's CSP
@@ -344,7 +346,9 @@ class MediaBucket:
             logger.info("s3.delete key=%s", key)
 
     def presigned_get(self, key: str, expires_seconds: int) -> str:
-        """Return a temporary link to a private object (the owner CLI shows review copies with it).
+        """Return a temporary link to a private object (the owner CLI and the dashboard show review copies).
+
+        The link itself is never logged: anyone holding it can read the object until it expires.
 
         Parameters
         ----------
@@ -358,6 +362,8 @@ class MediaBucket:
         str
             The link.
         """
-        return self._client.generate_presigned_url(
+        url = self._client.generate_presigned_url(
             "get_object", Params={"Bucket": self._bucket, "Key": key}, ExpiresIn=expires_seconds
         )
+        logger.info("s3.presign_get key=%s expires_s=%d", key, expires_seconds)
+        return url

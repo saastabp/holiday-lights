@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from holiday_lights.geo import Bounds
 from holiday_lights.rate_limit import RateAction
@@ -16,6 +17,7 @@ from holiday_lights.rate_limit import RateAction
 _PACKAGED_SETTINGS = Path(__file__).with_name("settings.json")
 # In the repository (tests, local runs), the single source of truth.
 _REPO_SETTINGS = Path(__file__).resolve().parents[2] / "shared" / "settings.json"
+HTTPS_SCHEME = "https"
 
 
 class ConfigError(Exception):
@@ -274,6 +276,34 @@ class RefreshConfig:
     metrics_namespace: str
     max_coord_age_days: int
     max_lookups_per_run: int
+    shared: SharedSettings
+
+
+@dataclass(frozen=True)
+class DashboardConfig:
+    """Configuration for the ``dashboard-widget`` Lambda (PLAN §11).
+
+    Parameters
+    ----------
+    stage : str
+        Deployment stage, ``dev`` or ``prod``.
+    region : str
+        AWS region of the stack, for links to the console (``AWS_REGION``, which Lambda sets).
+    table_name : str
+        DynamoDB table name.
+    media_bucket : str
+        S3 bucket holding review copies and published photos.
+    site_url : str
+        The site's origin, ``https://`` and a host only, for links to photos and to displays on the map.
+    shared : SharedSettings
+        The shared settings.
+    """
+
+    stage: str
+    region: str
+    table_name: str
+    media_bucket: str
+    site_url: str
     shared: SharedSettings
 
 
@@ -552,5 +582,43 @@ def load_processor_config(environ: Mapping[str, str] | None = None) -> Processor
         screening_model=_env(env, "SCREENING_MODEL"),
         daily_screening_cap=_env_positive_int(env, "DAILY_SCREENING_CAP"),
         anthropic=_anthropic_ids(env, mode),
+        shared=load_shared_settings(),
+    )
+
+
+def _site_origin(environ: Mapping[str, str], name: str) -> str:
+    """Return a required ``https://host`` origin from the environment, or raise ConfigError."""
+    value = _env(environ, name)
+    parts = urlsplit(value)
+    if parts.scheme != HTTPS_SCHEME or not parts.netloc or parts.path or parts.query or parts.fragment:
+        raise ConfigError(f"environment variable {name} must be an https:// origin with no path")
+    return value
+
+
+def load_dashboard_config(environ: Mapping[str, str] | None = None) -> DashboardConfig:
+    """Build the ``dashboard-widget`` Lambda configuration from the environment and the shared settings.
+
+    Parameters
+    ----------
+    environ : Mapping of str to str or None, optional
+        Environment to read; defaults to ``os.environ``.
+
+    Returns
+    -------
+    DashboardConfig
+        The configuration.
+
+    Raises
+    ------
+    ConfigError
+        If a required variable is missing, or ``SITE_URL`` is not an ``https://`` origin.
+    """
+    env = os.environ if environ is None else environ
+    return DashboardConfig(
+        stage=_env(env, "STAGE"),
+        region=_env(env, "AWS_REGION"),
+        table_name=_env(env, "TABLE_NAME"),
+        media_bucket=_env(env, "MEDIA_BUCKET"),
+        site_url=_site_origin(env, "SITE_URL"),
         shared=load_shared_settings(),
     )
