@@ -1227,7 +1227,12 @@ tokens and cost.
   - Claude screening via Workload Identity (setup steps in §9), after the side-by-side model run (§7.2);
   - photos in the panel; the review flow in the CLI; the display summary.
 - **M4 — Optional:**
-  - a list view and marker clustering;
+  - a route: visitors add displays in any order. One Routes API request, with waypoint ordering switched on,
+    puts the stops in driving order, starting from the visitor's location. The app then opens Google Maps
+    with the stops in that order: up to 10 in the Maps app or on a computer, 4 in a phone browser. Each
+    stop carries its place ID (`waypoint_place_ids`), so Google navigates to its own record of the place.
+    It needs the Routes API on the browser keys, a daily cap, and a price check first. A list view to pick
+    stops from is optional. Marker clustering isn't needed at about 50 displays a season;
   - Turnstile or WAF if there's abuse;
   - CI for lint and tests.
 
