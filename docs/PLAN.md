@@ -98,7 +98,9 @@ and `~/projects/LightsServer-master` (a Flask API). This version is provided by 
   `https://a1535fa1-7cc1-4f50-bc45-8751c619930a.tokens.sts.global.api.aws`). The Claude Console has that
   issuer, service accounts `holiday-lights-dev` and `holiday-lights-prod`, and rules
   `holiday-lights-dev-photo-processor` and `holiday-lights-prod-photo-processor` (§9); prod's were made on
-  2026-12-08 and use the same issuer.
+  2026-12-08 and use the same issuer. For note screening (M5), rules `holiday-lights-dev-api` and
+  `holiday-lights-prod-api` were added on 2026-12-09 on the same issuer and service accounts; their IDs
+  are in the params files as `anthropicApiFederationRuleId`.
 - Git repository initialised (branch `main`); project rules in `AGENTS.md`.
 
 Branding source: `~/360-balanced-living/ghl` (README section "Brand palette (2026-06 rebrand)",
@@ -944,9 +946,9 @@ Re-check the terms before each season.
        lifetime as the photo-processor's rule.
      - Put its ID into `infra/params/<stage>.json` as `anthropicApiFederationRuleId`. The organization and
        service account IDs are shared with the photo-processor.
-     - *Unverified:* that two rules can name the same service account. If the Console refuses, make a
-       second service account `holiday-lights-<stage>-api` in the `holiday-lights` workspace and add its ID
-       as `anthropicApiServiceAccountId`.
+     - Two rules can name the same service account: the Console accepted both stages' `api` rules on the
+       existing service accounts (*verified 2026-12-09*), so there is no second service account. *Done
+       2026-12-09* for both stages.
      - The stage's first M5 deploy runs `noteScreeningMode: off`, which behaves as before M5. After the
        sample-notes run (§7.5), set `noteScreeningMode: claude`, redeploy, and post one test note (a paid
        call). Failed exchanges show in the same **History** tab.
@@ -1401,8 +1403,9 @@ an approval override, and each reports its tokens and cost.
   - [ ] Owner CLI (§7.4): site links in place of IDs, `find`, `recent`, `notes`, and ready-to-paste
     commands in `show`. First, since it needs no deploy or Console work. Built 2026-12-09 except `notes`,
     which waits for note screening.
-  - [ ] Owner: the `holiday-lights-dev-api` and `holiday-lights-prod-api` federation rules, their IDs in
-    the params files (§9 step 6).
+  - [x] Owner: the `holiday-lights-dev-api` and `holiday-lights-prod-api` federation rules, their IDs in
+    the params files (§9 step 6). Done 2026-12-09; the rules are first used when the M5 code is deployed
+    with `noteScreeningMode: claude`.
   - [ ] Note screening in the `api` Lambda (§7.5): `note_screening.py`, the routes, the note's screening
     record, the daily cap, owner notices; the template's `noteScreeningMode` and rule ID parameters, the
     `api` role's `sts:GetWebIdentityToken`, the 15 s timeout; each stage starts in `off`.
