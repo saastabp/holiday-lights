@@ -1528,8 +1528,9 @@ an approval override, and each reports its tokens and cost.
   - [x] The add sheet keeps every photo chosen, one at a time or several at once, up to 3 (§5.3).
   - [x] A photo in the panel opens larger in the photo viewer (§5.4).
   - Built 2026-12-09 and checked in headless Chrome against a local harness (the real modules and CSS,
-    no API): the list, the limit, Remove, focus, the viewer's keys, wrap, swipe and close. Not yet deployed.
-  - [ ] Dev, then prod: deployed, and checked on a phone and a desktop (§13 manual checks).
+    no API): the list, the limit, Remove, focus, the viewer's keys, wrap, swipe and close.
+  - [x] Dev, then prod: deployed, and checked on a phone and a desktop (§13 manual checks). Done
+    2026-12-09.
 
 ## 15. Open Questions & Decisions
 
