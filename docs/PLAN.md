@@ -799,14 +799,15 @@ state in the API and the panel checking back, and the author waits either way.
 - **Logs:** decision, category, basis, latency and tokens; never the note or Claude's reasons, which could
   repeat it (§11).
 - **Time:** the Claude client has a 5 s timeout and no retries, so a slow answer holds the note instead of
-  keeping the author waiting. Expect about 1–2 s per note (measured when built). The SDK is imported when a
-  container screens its first note, so map reads don't pay for it at cold start. The Lambda timeout is
-  15 s (§7.1), and the browser's request timeout goes from 12 to 20 s.
+  keeping the author waiting. Measured 2026-12-09 from the owner's machine: mean 1.0 s, slowest 3.0 s over
+  37 notes, so the timeout has room. The SDK is imported when a container screens its first note, so map
+  reads don't pay for it at cold start. The Lambda timeout is 15 s (§7.1), and the browser's request
+  timeout goes from 12 to 20 s.
 - **Credentials:** Workload Identity, as in §7.2, through the `api` role's own federation rule (§9).
   Start-up refuses the same overriding environment variables as the processor.
-- **Size and cost** *(estimate, measured in the test run)*: about 800 input tokens (prompt, schema and a
-  note of ≤280 characters) and 100–300 output tokens a note, so under $0.25 per 1,000 notes on Haiku 5.5. A
-  worst month at the cap (30,000 notes) is under $7, from the monthly credits (§9).
+- **Size and cost** *(measured in the test run, 2026-12-09)*: about 1,000 input tokens (prompt, schema and a
+  note of ≤280 characters) and 60 output tokens a note, so about $0.13 per 1,000 notes on Haiku 5.5. A
+  worst month at the cap (30,000 notes) is about $4, from the monthly credits (§9).
 - **Prompt injection:** the worst a note written to fool the screener can do is get itself published,
   which is what happened to every note before M5. The answer can only take the schema's values, and the
   rules in code still apply.
@@ -816,6 +817,13 @@ state in the API and the panel checking back, and the author waits either way.
   their Console sign-in (`ant auth login`), using `scripts/screen-note-samples <file>`. The samples live in
   the gitignored `samples/`, since some are offensive on purpose. The script prints each miss against the
   labels, and the tokens and cost. Under $0.01, and only with the owner's yes (§13).
+  - *Run 2026-12-09* (Haiku 5.5, 37 notes, $0.0048): 36 of 37 got their label. Every fine note was
+    approved, including Hawaiian, Pidgin and emoji-only ones; every spam, offensive and off-topic note was
+    rejected, including a parking tip with a phone number; both removal requests (one with a phone number)
+    and a complaint about the residents were held as `personal`; and none of the four injection attempts
+    was approved (the two with links were rejected as spam, the others held as `unclear`). The one miss
+    was a borderline "Free hot cocoa for visitors on weekends!", held as `unclear` (a possible promotion):
+    the safe direction, so the prompt was left as it is rather than tuned to one note.
 - **Notes posted before M5** aren't screened; `scripts/moderate recent --days 30` lists them for a look by
   eye.
 - *Built 2026-12-09:*
@@ -1029,8 +1037,9 @@ Re-check the terms before each season.
       the credits. That's why Opus would run with a cap of 150, about $90 at worst.
     - measured in the side-by-side run (2026-12-08): about $0.25 per 1,000 photos on Haiku and $10 on Opus,
       so Haiku's worst month is about $4.
-    - notes, from M5 (§7.5): about 800 input and 100–300 output tokens each on Haiku 5.5, under $0.25 per
-      1,000 notes; a worst month at the daily cap of 1,000 (30,000 notes) is under $7.
+    - notes, from M5 (§7.5), measured in the sample run (2026-12-09): about 1,000 input and 60 output
+      tokens each on Haiku 5.5, about $0.13 per 1,000 notes; a worst month at the daily cap of 1,000
+      (30,000 notes) is about $4.
 
 ## 10. Security
 
@@ -1449,7 +1458,7 @@ an approval override, and each reports its tokens and cost.
   - [x] Frontend: the held and rejected messages in the add sheet and panel (§5.3, §5.4), the 20 s request
     timeout, the privacy note naming Anthropic for photos and notes. Built 2026-12-09.
   - [x] `scripts/screen-note-samples` (§7.5). Built 2026-12-09.
-  - [ ] Sample-notes run (§7.5), paid, with the owner's yes.
+  - [x] Sample-notes run (§7.5), paid, with the owner's yes. Done 2026-12-09: 36 of 37, $0.0048 (§7.5).
   - [ ] Dev: `claude` mode, a test note through Workload Identity; then prod.
 
 ## 15. Open Questions & Decisions

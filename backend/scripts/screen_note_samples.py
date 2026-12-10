@@ -42,9 +42,10 @@ logger = logging.getLogger("screen_note_samples")
 # The production model (the stack's Fixed mapping; a test keeps them equal).
 DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_MAX_NOTES = 50
-# For the estimate before the run (PLAN §7.5): the prompt, schema and a note, and room for thinking.
-ESTIMATE_INPUT_TOKENS = 800
-ESTIMATE_OUTPUT_TOKENS = 300
+# For the estimate before the run, rounded up from the first run (PLAN §7.5, 2026-12-09: about 1,000 in and
+# 57 out a note, since low-effort thinking on Haiku adds little).
+ESTIMATE_INPUT_TOKENS = 1000
+ESTIMATE_OUTPUT_TOKENS = 100
 COMMENT_PREFIX = "#"
 CATEGORY_SEPARATOR = "/"
 # The note screener's log line for a call that returned (holiday_lights.note_screening).

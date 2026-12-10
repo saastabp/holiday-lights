@@ -96,8 +96,8 @@ def test_run_asks_first_and_sends_nothing_on_no(tmp_path: Path):
 
     with pytest.raises(RunError, match="cancelled"):
         run(build_parser().parse_args([str(write(tmp_path))]), make, say_no)
-    # 800 in and 300 out tokens a note at Haiku's list prices: $0.00023 each.
-    assert questions == [f"Screen 4 notes with {DEFAULT_MODEL}: 4 calls, about $0.0009 at list prices?"]
+    # 1,000 in and 100 out tokens a note at Haiku's list prices: $0.00015 each.
+    assert questions == [f"Screen 4 notes with {DEFAULT_MODEL}: 4 calls, about $0.0006 at list prices?"]
     assert messages.calls == []
 
 
