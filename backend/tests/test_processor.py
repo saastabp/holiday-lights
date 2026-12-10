@@ -19,14 +19,8 @@ from holiday_lights.context import ProcessorContext
 from holiday_lights.media import MediaBucket, photo_keys
 from holiday_lights.obs import Metrics
 from holiday_lights.processor import Outcome, handle_event
-from holiday_lights.screening import (
-    Basis,
-    Decision,
-    ManualScreener,
-    Screener,
-    ScreeningFlags,
-    ScreeningResult,
-)
+from holiday_lights.screening import ManualScreener, Screener, ScreeningFlags, ScreeningResult
+from holiday_lights.screening_outcomes import Basis, Decision
 from holiday_lights.store import (
     SCREENING_CAP_PK,
     Coordinates,

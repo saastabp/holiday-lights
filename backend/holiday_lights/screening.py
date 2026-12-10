@@ -7,35 +7,41 @@ a ``max_tokens`` stop, a timeout, an API or credential error, or output that fai
 from __future__ import annotations
 
 import base64
-import json
 import logging
 import time
 from dataclasses import dataclass, replace
-from enum import StrEnum
 from typing import Protocol
 
 import anthropic
 from anthropic.types import (
     OutputConfigParam,
-    TextBlock,
     ThinkingBlock,
     ThinkingConfigAdaptiveParam,
     UserMessageParam,
 )
-from botocore.exceptions import BotoCoreError, ClientError
 
+from holiday_lights.claude_answers import CALL_ERRORS, read_reply
 from holiday_lights.config import ScreeningMode
 from holiday_lights.obs import elapsed_ms
+from holiday_lights.screening_outcomes import (
+    MAX_REASONS,
+    Basis,
+    Decision,
+    answer_fields,
+    clean_reasons,
+    string_list,
+)
 from holiday_lights.store import Screening
 from holiday_lights.validation import normalize_text
 
 logger = logging.getLogger(__name__)
 
+# The client's limits, inside the processor's 60 s Lambda timeout: two attempts of 20 s, plus the token
+# exchange.
+CLIENT_TIMEOUT_SECONDS = 20.0
+CLIENT_MAX_RETRIES = 1
 # Shown under the photo and read as its alt text (PLAN §7.2).
 CAPTION_MAX_CHARS = 120
-# Reasons are for the owner only; keep a few short ones.
-MAX_REASONS = 3
-REASON_MAX_CHARS = 200
 # Room for low-effort thinking plus the JSON answer; a stop at this limit sends the photo to review. The
 # request also sets effort "low" (PLAN §7.2) and sends the photo as "image/jpeg"; both are literal types
 # in the SDK, so they are written in place.
@@ -47,8 +53,6 @@ MAX_TOKENS = 2048
 THINKING: ThinkingConfigAdaptiveParam = {"type": "adaptive", "display": "summarized"}
 # Keeps the summary to one readable cell in the dashboard's table.
 THINKING_LOG_MAX_CHARS = 1000
-STOP_END_TURN = "end_turn"
-STOP_REFUSAL = "refusal"
 
 SYSTEM_PROMPT = f"""\
 You screen photos that members of the public upload to a free community map of holiday light displays on \
@@ -94,27 +98,6 @@ ANSWER_SCHEMA: dict[str, object] = {
     "required": list(_REQUIRED_FIELDS),
     "additionalProperties": False,
 }
-
-
-class Decision(StrEnum):
-    """What happens to a photo."""
-
-    APPROVE = "approve"
-    REJECT = "reject"
-    REVIEW = "review"
-
-
-class Basis(StrEnum):
-    """Where a decision came from; it decides the owner notice and the error metric."""
-
-    # Claude answered.
-    MODEL = "model"
-    # Claude declined to answer (stop reason "refusal"): a photo the owner should look at.
-    REFUSED = "refused"
-    MANUAL = "manual"
-    DAILY_CAP = "daily_cap"
-    # No usable answer: timeout, API or credential error, max_tokens stop, or output that failed the checks.
-    FAILED = "failed"
 
 
 @dataclass(frozen=True)
@@ -250,30 +233,25 @@ class _Answer:
 
 def _parse_answer(text: str) -> _Answer | None:
     """Check Claude's JSON against the schema and the caption rule; None if it fails."""
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
+    data = answer_fields(text, _REQUIRED_FIELDS)
+    if data is None:
         return None
-    if not isinstance(data, dict) or set(data) != set(_REQUIRED_FIELDS):
-        return None
-    reasons = data["reasons"]
+    reasons = string_list(data["reasons"])
     caption = data["caption"]
-    flags = [data[name] for name in _BOOLEAN_FIELDS]
+    flags = [flag for flag in (data[name] for name in _BOOLEAN_FIELDS) if isinstance(flag, bool)]
     if (
         data["decision"] not in tuple(Decision)
-        or not isinstance(reasons, list)
-        or not all(isinstance(reason, str) for reason in reasons)
+        or reasons is None
         or not isinstance(caption, str)
-        or not all(isinstance(flag, bool) for flag in flags)
+        or len(flags) != len(_BOOLEAN_FIELDS)
     ):
         return None
     caption = normalize_text(caption)
     if not caption or len(caption) > CAPTION_MAX_CHARS:
         return None
-    cleaned = [normalize_text(reason)[:REASON_MAX_CHARS] for reason in reasons]
     return _Answer(
-        decision=Decision(data["decision"]),
-        reasons=tuple(reason for reason in cleaned if reason)[:MAX_REASONS],
+        decision=Decision(str(data["decision"])),
+        reasons=clean_reasons(reasons),
         caption=caption,
         flags=ScreeningFlags(holiday_display=flags[0], usable=flags[1], people_prominent=flags[2]),
     )
@@ -367,7 +345,7 @@ class ClaudeScreener:
                 thinking=THINKING,
                 output_config=output,
             )
-        except (anthropic.AnthropicError, BotoCoreError, ClientError) as exc:
+        except CALL_ERRORS as exc:
             logger.exception(
                 "screening.call_failed mode=claude model=%s error=%s latency_ms=%d",
                 self._model,
@@ -392,16 +370,10 @@ class ClaudeScreener:
 
     def _interpret(self, response: anthropic.types.Message) -> ScreeningResult:
         """Turn a response into a result, failing closed on anything but a valid answer."""
-        if response.stop_reason == STOP_REFUSAL:
-            category = response.stop_details.category if response.stop_details else None
-            logger.warning("screening.refusal model=%s category=%s", self._model, category)
-            reason = f"Claude declined to screen it ({category})"
-            return self._result(Decision.REVIEW, Basis.REFUSED, (reason,))
-        if response.stop_reason != STOP_END_TURN:
-            logger.warning("screening.incomplete model=%s stop_reason=%s", self._model, response.stop_reason)
-            return self._failed(f"incomplete answer ({response.stop_reason})")
-        text = next((block.text for block in response.content if isinstance(block, TextBlock)), None)
-        answer = _parse_answer(text) if text is not None else None
+        reply = read_reply(response, "screening", self._model)
+        if reply.text is None:
+            return self._result(Decision.REVIEW, reply.basis, (reply.reason or "no answer",))
+        answer = _parse_answer(reply.text)
         if answer is None:
             # The answer is not logged: it may hold text read from the photo.
             logger.warning("screening.invalid_answer model=%s", self._model)

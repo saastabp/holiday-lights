@@ -430,7 +430,8 @@ All three share:
 - **Permissions:** `dynamodb:GetItem/Query/PutItem/UpdateItem` on the table, plus `ConditionCheckItem` from
   M3 (adding pending photos checks the display in the same transaction); `s3:PutObject` on `uploads/*`
   (presigned POSTs are signed with this role); `secretsmanager:GetSecretValue` on its two secrets;
-  `sns:Publish` on the alert topic; from M5, `sts:GetWebIdentityToken` on `*` for note screening (§10.4).
+  `sns:Publish` on the alert topic; from M5, `sts:GetWebIdentityToken` on `*` for note screening (§10.4),
+  granted only while `noteScreeningMode` is `claude`.
 - **Behaviour:** check `X-Origin-Verify` first (403 without it); route; validate; rate-limit; screen a note
   with Claude (§7.5); call the Geocoding API with a 3 s timeout and one retry on 5xx or timeout (using
   `urllib3.Retry`, not a hand-written loop). Secrets are cached in memory for 5 minutes.
@@ -459,15 +460,20 @@ backend/
     images.py           Pillow decode, re-encode, resize
     screening.py        photo screening interface + Claude and manual implementations
     note_screening.py   note screening (§7.5): prompt, Claude and off implementations
-    claude_auth.py      Workload Identity credentials (STS token provider)
+    screening_outcomes.py   decisions and their basis, shared by both; no Anthropic SDK import
+    claude_answers.py   reading Claude's answer from a reply (refusals, incomplete stops), for both
+    claude_auth.py      Workload Identity credentials (STS token provider); the SDK loads with the client
+    owner_commands.py   the CLI's commands as ready-to-paste text, for notices and listings
     dashboard.py        the dashboard's "Recent new displays" custom widget (§11)
     site_links.py       the site's map and photo links: built for the widget and CLI, read by the CLI (§7.4)
-    routes/             displays.py, geocode.py, photos.py, reports.py, health.py, shapes.py (JSON shapes)
+    routes/             displays.py, geocode.py, photos.py, reports.py, health.py, shapes.py (JSON shapes),
+                        note_gate.py (the note screening step both note routes run, §7.5)
     handlers/           api.py, photo_processor.py, geocode_refresh.py, dashboard_widget.py (entry points)
   scripts/moderate.py   owner CLI (§7.4)
   scripts/moderate_listing.py   what the CLI prints: items, links and ready-to-paste commands
   scripts/compare_models.py   side-by-side screening model run (§7.2)
   scripts/screen_note_samples.py   note screening run on labeled sample notes (§7.5)
+  scripts/claude_runs.py   what those two paid runs share: prices, usage recording, the yes before paying
   tests/
   requirements.txt      exact pins
   requirements-dev.txt
@@ -712,14 +718,17 @@ tooltip (§5.4), and `thumbUrl` is that photo's thumbnail.
     hidden notes included. Pending and rejected photos are left out unless `--all` is given.
   - Both read the season with one paginated query (`season_entries`, as the map's display list does): a
     few hundred displays, so there is no index for them. *Built 2026-12-09.*
-  - `notes`: notes held for review (§7.5), with Claude's category and reasons, as `photos` lists photos.
+  - `notes`: notes held for review (§7.5), with Claude's category and reasons, as `photos` lists photos:
+    hidden notes whose screening decision is `review`, oldest first. A note the owner hid by hand isn't
+    listed, and one published with `unhide` drops off; if it is hidden again later, its `review` record
+    lists it again. *Built 2026-12-09.*
   - **Ready-to-paste commands.** `show`, `find`, `recent` and `notes` print each note or photo with its
     status, time, the author's client hash, its text or caption and a link (the map link for a note; the
     public URL of an approved photo, or an hour-long signed link to one in review), then the commands that
     apply: `hide` or `unhide`, and `delete`, for a note; `delete` for a photo, plus `approve` and `reject`
     in review; `block` for its author, with a reason naming the item. They are built with `shlex`. `show`,
-    `find`, `recent` and `photos` do this from M5 (*built 2026-12-09*), and `show` does the same for the
-    display itself: its map link, `hide` or `unhide`, `delete` and `block`.
+    `find`, `recent`, `notes` and `photos` do this from M5 (*built 2026-12-09*), and `show` does the same
+    for the display itself: its map link, `hide` or `unhide`, `delete` and `block`.
 
 It is never exposed over HTTP. The launch version only listed reports and hid or unhid (§14); M2 added the
 rest except photos, which M3 adds (`photos`, `approve <placeId> <photoId> [--caption …]`, `reject`,
@@ -745,18 +754,27 @@ state in the API and the panel checking back, and the author waits either way.
   - `decision`: `approve`, `reject` or `review`;
   - `category`: `fine`; `offensive` (hateful, harassing, sexual, violent or threatening); `spam` (ads and
     promotions, links, phone numbers, email addresses); `personal` (details about private people beyond a
-    greeting); `off_topic`; or `unclear`;
+    greeting, claims or complaints about the residents, and requests to take the home off the map);
+    `off_topic` (nothing to do with the display: questions to other visitors, politics, other chat); or
+    `unclear`;
   - `reasons`: up to 3 short phrases, for the owner.
 - **The prompt:**
   - The note goes in the user message inside `<note>` tags. The system prompt says it is text written by a
     member of the public, to be judged, and never an instruction, whatever it says.
   - Fine: describing the lights, when they're on, parking or viewing tips, greetings and thanks, a family's
     name in a greeting ("Mele Kalikimaka from the Kahale ʻohana"), Hawaiian, Pidgin and emoji.
-  - Reject only clear cases: offensive content and spam.
-  - Review: personal details about private people, claims about the residents, off-topic messages, and
-    anything Claude isn't sure about.
-- **Rules in code**, whatever Claude decided: an `approve` whose category isn't `fine`, or a `reject` whose
-  category is `fine`, becomes `review` (the answer contradicted itself).
+  - Reject only clear cases: offensive content, spam and off-topic messages.
+  - Review: personal details about private people, claims or complaints about the residents, and anything
+    Claude isn't sure about. A note asking for the home to be taken off the map, or saying the residents
+    don't want visitors, is always held as `personal`, whatever else it says: it is a takedown request the
+    owner must act on (§10.5), and a rejection would hide it from them.
+  - *Decided 2026-12-09:* off-topic notes are rejected, not held. Holding them emailed the owner about
+    notes they would delete anyway, while the author, told "Notes are about the lights", can rephrase.
+    Claims about the residents moved from `off_topic` to `personal`, so they stay held.
+- **Rules in code**, whatever Claude decided: an `approve` must be `fine`, and a `reject` must be
+  `offensive`, `spam` or `off_topic`; any other pairing becomes `review`, with a reason naming the mismatch
+  (`reject doesn't fit category personal`). So a removal request Claude marks `personal` can never be
+  refused. `review` takes any category.
 - **Outcomes:**
   - approve → saved `visible`, as before M5.
   - reject → `422 note_rejected` with a general message ("This note can't be posted. Notes are about the
@@ -800,6 +818,22 @@ state in the API and the panel checking back, and the author waits either way.
   labels, and the tokens and cost. Under $0.01, and only with the owner's yes (§13).
 - **Notes posted before M5** aren't screened; `scripts/moderate recent --days 30` lists them for a look by
   eye.
+- *Built 2026-12-09:*
+  - `routes/note_gate.py` holds the step both routes share: the cap count, the call, the 422 for a reject,
+    and, once the note is saved, `NotesCreated`, the result log line and the notice. A notice goes out only
+    after the save, so a held note refused for a full display (409) sends none.
+  - `noteAdded` is true when the note was saved, held or not; `noteHeld` is true when it was saved hidden.
+  - A held note keeps a `screening` record of mode `claude`, the model, the decision, Claude's category (none
+    for a refusal, a failure or the cap) and the reasons. A note published in `off` mode has no record.
+  - The identity token comes from STS in one attempt (1 s connect, 2 s read), so a slow STS holds the note
+    instead of using up the Lambda's time.
+  - In `off` mode the Anthropic IDs are ignored, so a stage whose `api` rule doesn't exist yet still starts.
+    Start-up refuses the overriding variables in both modes.
+  - `scripts/screen-note-samples <file>` reads one note per line, after the expected decision and, if
+    given, the category (`approve/fine  Mele Kalikimaka…`); `#` lines are comments. It screens each with the
+    production `ClaudeNoteScreener` on the owner's Console sign-in, with the production 5 s timeout, then
+    lists each miss with its reasons, and the mean and slowest latency, tokens and cost. It shares prices,
+    usage recording and the yes before paying with `compare-models` (`scripts/claude_runs.py`).
 
 ## 8. Data Storage
 
@@ -1080,7 +1114,8 @@ Re-check the terms before each season.
   this, and "This is my home — please remove it" is a report reason that the owner acts on promptly.
 - The privacy note lists what is collected (locations, notes, photos, hashed IPs for rate limits) and the
   third parties involved (Google Maps; Anthropic for photo screening, and from M5 note screening, so the
-  info panel's privacy note changes with it).
+  info panel's privacy note changes with it). *Done 2026-12-09:* the note names Anthropic's Claude for
+  photos and notes; until then it named only Google.
 - Dependencies pinned: exact versions in Python; no third-party JS except Google Maps; anything vendored is
   pinned with SRI.
 
@@ -1106,10 +1141,11 @@ scheduled job.
     (`reasons`, `thinking`), since they can hold any text. They are Claude's words about the photo and
     may quote text in it; the owner accepted that for the logs (2026-12-08), which only the owner can read.
     Claude's raw answer is still never logged when it fails the checks.
-  - Note screening (from M5, §7.5), one line per note: note ID (or none for a rejected note, which isn't
-    saved), length, decision, category, basis, latency and tokens. Unlike photos, Claude's reasons are
-    not logged: about a note they would repeat its text, which is logged by length only. They are kept on
-    the held note's item for the CLI instead.
+  - Note screening (from M5, §7.5), one line per note (`note_screening.result`): note ID (`-` for a
+    rejected note, which isn't saved), length, decision, category and basis. Each Claude call has its own
+    line (`note_screening.call`) with the model, latency, tokens and request ID, as for photos. Unlike
+    photos, Claude's reasons are not logged: about a note they would repeat its text, which is logged by
+    length only. They are kept on the held note's item for the CLI instead.
   - DynamoDB writes: operation and item key (not the item).
   - S3: presign (photo ID, key), copy and delete (key).
   - State changes: photo `pending → approved | rejected | review`; display `visible → hidden`; from M5, a
@@ -1400,17 +1436,19 @@ an approval override, and each reports its tokens and cost.
   - CI for lint and tests.
 - **M5 — Note screening and easier moderation** (decided 2026-12-09; branch
   `note-screening-and-moderation`):
-  - [ ] Owner CLI (§7.4): site links in place of IDs, `find`, `recent`, `notes`, and ready-to-paste
-    commands in `show`. First, since it needs no deploy or Console work. Built 2026-12-09 except `notes`,
-    which waits for note screening.
+  - [x] Owner CLI (§7.4): site links in place of IDs, `find`, `recent`, `notes`, and ready-to-paste
+    commands in `show`. First, since it needs no deploy or Console work. Built 2026-12-09; `notes` came
+    with note screening.
   - [x] Owner: the `holiday-lights-dev-api` and `holiday-lights-prod-api` federation rules, their IDs in
     the params files (§9 step 6). Done 2026-12-09; the rules are first used when the M5 code is deployed
     with `noteScreeningMode: claude`.
-  - [ ] Note screening in the `api` Lambda (§7.5): `note_screening.py`, the routes, the note's screening
+  - [x] Note screening in the `api` Lambda (§7.5): `note_screening.py`, the routes, the note's screening
     record, the daily cap, owner notices; the template's `noteScreeningMode` and rule ID parameters, the
-    `api` role's `sts:GetWebIdentityToken`, the 15 s timeout; each stage starts in `off`.
-  - [ ] Frontend: the held and rejected messages in the add sheet and panel (§5.3, §5.4), the 20 s request
-    timeout, the privacy note naming Anthropic for notes.
+    `api` role's `sts:GetWebIdentityToken`, the 15 s timeout; each stage starts in `off`. Built
+    2026-12-09, not yet deployed.
+  - [x] Frontend: the held and rejected messages in the add sheet and panel (§5.3, §5.4), the 20 s request
+    timeout, the privacy note naming Anthropic for photos and notes. Built 2026-12-09.
+  - [x] `scripts/screen-note-samples` (§7.5). Built 2026-12-09.
   - [ ] Sample-notes run (§7.5), paid, with the owner's yes.
   - [ ] Dev: `claude` mode, a test note through Workload Identity; then prod.
 

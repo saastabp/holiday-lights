@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 if TYPE_CHECKING:
     from mypy_boto3_sns import SNSClient
 
@@ -12,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 # SNS email subjects must be ASCII, single-line and at most 100 characters.
 SUBJECT_MAX_CHARS = 100
+NOTICE_SUBJECT = "Holiday Lights ({stage}): {what}"
 
 
 class Alerts:
@@ -56,3 +59,20 @@ class Alerts:
         message_id = response["MessageId"]
         logger.info("sns.publish topic=%s message_id=%s", self._topic_arn, message_id)
         return message_id
+
+    def notify(self, stage: str, what: str, message: str) -> None:
+        """Send an owner notice that the work around it doesn't depend on: a failure is logged, not raised.
+
+        Parameters
+        ----------
+        stage : str
+            Deployment stage, named in the subject.
+        what : str
+            What happened, for the subject, such as ``note held for review``.
+        message : str
+            Plain-text body.
+        """
+        try:
+            self.publish(NOTICE_SUBJECT.format(stage=stage, what=what), message)
+        except (BotoCoreError, ClientError):
+            logger.exception("sns.publish_failed what=%s", what)

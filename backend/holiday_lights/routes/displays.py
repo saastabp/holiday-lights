@@ -10,6 +10,7 @@ from holiday_lights.errors import ApiError, ErrorCode
 from holiday_lights.obs import Metric
 from holiday_lights.rate_limit import RateAction
 from holiday_lights.routes.geocode import resolve_place
+from holiday_lights.routes.note_gate import new_note, note_saved, screen_note
 from holiday_lights.routes.shapes import display_json, note_json, photo_json
 from holiday_lights.store import (
     AddNoteOutcome,
@@ -18,7 +19,6 @@ from holiday_lights.store import (
     DisplayEntry,
     Note,
     Visibility,
-    new_item_id,
 )
 from holiday_lights.validation import (
     parse_add_display_request,
@@ -122,10 +122,16 @@ def get_display(ctx: AppContext, request: Request) -> Response:
     )
 
 
+def _held(note: Note | None) -> bool:
+    """Return whether a saved note was held for the owner."""
+    return note is not None and note.status is Visibility.HIDDEN
+
+
 def add_display(ctx: AppContext, request: Request) -> Response:
     """Add a display to the current season, or add the note to it if it is already there.
 
-    The server looks the place ID up itself; coordinates from the browser are never used.
+    The server looks the place ID up itself; coordinates from the browser are never used. A note is
+    screened first (PLAN §7.5), so a rejected one costs no Google lookup and saves nothing.
 
     Parameters
     ----------
@@ -137,13 +143,14 @@ def add_display(ctx: AppContext, request: Request) -> Response:
     Returns
     -------
     Response
-        201 ``{display, created: true}`` or 200 ``{display, created: false, noteAdded}``.
+        201 ``{display, created: true, noteHeld}`` or 200 ``{display, created: false, noteAdded, noteHeld}``;
+        ``noteHeld`` is true when the note was saved but held for the owner.
 
     Raises
     ------
     ApiError
-        ``validation_failed``, ``rate_limited``, ``no_match``, ``outside_area``, ``forbidden`` (the place
-        was removed by the owner) or ``limit_reached``.
+        ``validation_failed``, ``rate_limited``, ``note_rejected``, ``no_match``, ``outside_area``,
+        ``forbidden`` (the place was removed by the owner) or ``limit_reached``.
     holiday_lights.google_geocode.GeocodeUnavailableError
         If Google cannot answer.
     """
@@ -151,12 +158,13 @@ def add_display(ctx: AppContext, request: Request) -> Response:
     client = ctx.client_hash(request)
     ctx.rate_limiter.check(client, RateAction.DISPLAYS)
     body = parse_add_display_request(read_json_body(request, limits.request_body_max_bytes), limits)
+    screening = screen_note(ctx, body.note) if body.note is not None else None
     place = resolve_place(ctx, body.place_id)
     now = ctx.clock()
     season = ctx.season_of(now)
     note = None
-    if body.note is not None:
-        note = Note(new_item_id(now), place.place_id, body.note, Visibility.VISIBLE, now, client)
+    if body.note is not None and screening is not None:
+        note = new_note(place.place_id, body.note, client, now, screening)
     display = Display(
         place_id=place.place_id,
         coords=Coordinates(place.lat, place.lng, now),
@@ -168,11 +176,16 @@ def add_display(ctx: AppContext, request: Request) -> Response:
     )
     if ctx.store.create_display(season, display, note):
         ctx.metrics.count(Metric.DISPLAYS_CREATED)
-        if note is not None:
-            ctx.metrics.count(Metric.NOTES_CREATED)
+        if note is not None and screening is not None:
+            note_saved(ctx, season, note, screening)
         entry = DisplayEntry(display, (note,) if note else ())
         return Response(
-            HTTPStatus.CREATED, {"display": display_json(entry, limits.summary_max_chars), "created": True}
+            HTTPStatus.CREATED,
+            {
+                "display": display_json(entry, limits.summary_max_chars),
+                "created": True,
+                "noteHeld": _held(note),
+            },
         )
 
     # Already on the map: read it with its notes, so the reply carries the real count and summary.
@@ -183,13 +196,13 @@ def add_display(ctx: AppContext, request: Request) -> Response:
         logger.info("displays.add_refused place_id=%s reason=hidden", place.place_id)
         raise ApiError(ErrorCode.FORBIDDEN, "This place can't be added to the map.")
     note_added = False
-    if note is not None:
+    if note is not None and screening is not None:
         outcome = ctx.store.add_note(season, note, limits.notes_per_display)
         if outcome is AddNoteOutcome.LIMIT_REACHED:
             raise _notes_full()
         if outcome is not AddNoteOutcome.ADDED:
             raise RuntimeError(f"note on existing display {place.place_id} refused: {outcome}")
-        ctx.metrics.count(Metric.NOTES_CREATED)
+        note_saved(ctx, season, note, screening)
         note_added = True
         existing = DisplayEntry(existing.display, (*existing.notes, note))
     return Response(
@@ -198,12 +211,13 @@ def add_display(ctx: AppContext, request: Request) -> Response:
             "display": display_json(existing, limits.summary_max_chars),
             "created": False,
             "noteAdded": note_added,
+            "noteHeld": note_added and _held(note),
         },
     )
 
 
 def add_note(ctx: AppContext, request: Request) -> Response:
-    """Add a note to a display in the current season.
+    """Add a note to a display in the current season, once it has been screened (PLAN §7.5).
 
     Parameters
     ----------
@@ -215,25 +229,29 @@ def add_note(ctx: AppContext, request: Request) -> Response:
     Returns
     -------
     Response
-        201 ``{note: {id, text, createdAt}}``.
+        201 ``{note: {id, text, createdAt}}`` when published, or 202 ``{held: true}`` when held for the
+        owner.
 
     Raises
     ------
     ApiError
-        ``validation_failed``, ``rate_limited``, ``not_found`` or ``limit_reached``.
+        ``validation_failed``, ``rate_limited``, ``note_rejected``, ``not_found`` or ``limit_reached``.
     """
     limits = ctx.config.shared.limits
     place_id = parse_place_id(request.path_params.get("placeId"))
     client = ctx.client_hash(request)
     ctx.rate_limiter.check(client, RateAction.NOTES)
     body = parse_add_note_request(read_json_body(request, limits.request_body_max_bytes), limits)
+    screening = screen_note(ctx, body.text)
     now = ctx.clock()
-    note = Note(new_item_id(now), place_id, body.text, Visibility.VISIBLE, now, client)
-    outcome = ctx.store.add_note(ctx.season_of(now), note, limits.notes_per_display)
+    season = ctx.season_of(now)
+    note = new_note(place_id, body.text, client, now, screening)
+    outcome = ctx.store.add_note(season, note, limits.notes_per_display)
     if outcome is AddNoteOutcome.LIMIT_REACHED:
         raise _notes_full()
     if outcome is not AddNoteOutcome.ADDED:
         raise _not_found()
-    ctx.metrics.count(Metric.NOTES_CREATED)
-    logger.info("notes.added place_id=%s note_id=%s length=%d", place_id, note.note_id, len(note.text))
+    note_saved(ctx, season, note, screening)
+    if _held(note):
+        return Response(HTTPStatus.ACCEPTED, {"held": True})
     return Response(HTTPStatus.CREATED, {"note": note_json(note)})

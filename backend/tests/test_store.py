@@ -14,6 +14,7 @@ from holiday_lights.store import (
     Display,
     Note,
     Report,
+    Screening,
     Store,
     StoreDataError,
     Visibility,
@@ -77,6 +78,18 @@ def test_hidden_note_is_not_visible(store: Store):
     assert entry is not None
     assert entry.visible_notes() == ()
     assert store.set_status(SEASON, display_sk(OTHER_PLACE_ID), Visibility.HIDDEN) is False
+
+
+def test_a_held_notes_screening_record_round_trips(store: Store):
+    screening = Screening("claude", "claude-haiku-5-5", "review", ("names a person",), category="personal")
+    held = Note(new_item_id(NOW), PLACE_ID, "Ask for Kimo", Visibility.HIDDEN, NOW, "client", screening)
+    unscreened = _note(text="From before M5")
+    store.create_display(SEASON, _display(note_count=1), held)
+    assert store.add_note(SEASON, unscreened, max_notes=5) is AddNoteOutcome.ADDED
+    entry = store.display_entry(SEASON, PLACE_ID)
+    assert entry is not None
+    assert set(entry.notes) == {held, unscreened}
+    assert entry.visible_notes() == (unscreened,)
 
 
 def test_reports_round_trip(store: Store):

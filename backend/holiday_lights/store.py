@@ -33,6 +33,10 @@ REPORTS_PREFIX = "REPORTS#"
 BLOCKS_PK = "BLOCKS"
 # The photo processor's daily count of Claude calls; one item per day (PLAN §8.1).
 SCREENING_CAP_PK = "CAP#screening"
+# The api Lambda's daily count of Claude calls for notes, kept apart from the photos' (PLAN §7.5).
+NOTE_SCREENING_CAP_PK = "CAP#note-screening"
+# A day's screening counter outlives its day a little, then TTL removes it.
+CAP_COUNTER_KEEP_DAYS = 2
 # Rejected photo items are kept this long for the record, then TTL removes them (PLAN §8.4).
 REJECTED_PHOTO_KEEP_DAYS = 30
 ID_RANDOM_BYTES = 4
@@ -184,6 +188,8 @@ class Note:
         When it was added.
     client_hash : str
         Hashed client IP of the author.
+    screening : Screening or None, optional
+        How it was screened; set on notes saved while note screening is on (PLAN §7.5).
     """
 
     note_id: str
@@ -192,28 +198,32 @@ class Note:
     status: Visibility
     created_at: datetime
     client_hash: str
+    screening: Screening | None = None
 
 
 @dataclass(frozen=True)
 class Screening:
-    """How a photo was screened, kept on its item for the owner.
+    """How a photo or a note was screened, kept on its item for the owner.
 
     Parameters
     ----------
     mode : str
-        ``claude`` or ``manual``.
+        ``claude`` or ``manual`` for a photo; ``claude`` for a note.
     model : str or None
         The Claude model asked, if one was.
     decision : str
         ``approve``, ``reject`` or ``review``.
     reasons : tuple of str
         Short reasons for the decision.
+    category : str or None, optional
+        A note's category from Claude, such as ``fine`` or ``spam``; photos have none.
     """
 
     mode: str
     model: str | None
     decision: str
     reasons: tuple[str, ...]
+    category: str | None = None
 
 
 @dataclass(frozen=True)
@@ -526,7 +536,7 @@ def _display_item(season: int, display: Display) -> Item:
 
 def _note_item(season: int, note: Note) -> Item:
     """Map a note to a DynamoDB item."""
-    return {
+    item: Item = {
         "PK": _s(season_pk(season)),
         "SK": _s(note_sk(note.place_id, note.note_id)),
         "kind": _s(ItemKind.NOTE),
@@ -537,6 +547,9 @@ def _note_item(season: int, note: Note) -> Item:
         "createdAt": _s(iso_utc(note.created_at)),
         "clientHash": _s(note.client_hash),
     }
+    if note.screening is not None:
+        item["screening"] = _screening_value(note.screening)
+    return item
 
 
 def _screening_value(screening: Screening) -> AttributeValueTypeDef:
@@ -548,6 +561,8 @@ def _screening_value(screening: Screening) -> AttributeValueTypeDef:
     }
     if screening.model is not None:
         value["model"] = _s(screening.model)
+    if screening.category is not None:
+        value["category"] = _s(screening.category)
     return {"M": value}
 
 
@@ -630,6 +645,7 @@ def _parse_note(item: Mapping[str, AttributeValueTypeDef]) -> Note:
         status=Visibility(_get_s(item, "status")),
         created_at=_parse_iso(_get_s(item, "createdAt")),
         client_hash=_get_s(item, "clientHash"),
+        screening=_parse_screening(item.get("screening")),
     )
 
 
@@ -639,13 +655,14 @@ def _parse_screening(value: AttributeValueTypeDef | None) -> Screening | None:
         return None
     fields = value.get("M")
     if fields is None:
-        raise StoreDataError("photo screening must be a map")
+        raise StoreDataError("a screening record must be a map")
     reasons = fields.get("reasons", {}).get("L", [])
     return Screening(
         mode=_get_s(fields, "mode"),
         model=_get_opt_s(fields, "model"),
         decision=_get_s(fields, "decision"),
         reasons=tuple(reason["S"] for reason in reasons if "S" in reason),
+        category=_get_opt_s(fields, "category"),
     )
 
 

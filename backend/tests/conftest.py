@@ -14,10 +14,17 @@ import pytest
 from moto import mock_aws
 
 from holiday_lights.alerts import Alerts
-from holiday_lights.config import ApiConfig, SharedSettings, load_shared_settings
+from holiday_lights.config import (
+    ApiConfig,
+    NoteScreeningConfig,
+    NoteScreeningMode,
+    SharedSettings,
+    load_shared_settings,
+)
 from holiday_lights.context import AppContext
 from holiday_lights.google_geocode import GeocodeResult
 from holiday_lights.media import S3_CLIENT_CONFIG, MediaBucket
+from holiday_lights.note_screening import OffNoteScreener
 from holiday_lights.obs import Metrics
 from holiday_lights.rate_limit import RateAction, RateLimiter
 from holiday_lights.secret_cache import SecretCache
@@ -37,6 +44,8 @@ PLACE_ID = "ChIJtestPlaceId0001"
 OTHER_PLACE_ID = "ChIJtestPlaceId0002"
 OAHU_PLACE_ID = "ChIJoahuPlaceId0001"
 METRICS_NAMESPACE = "HolidayLightsTest"
+SCREENING_MODEL = "claude-haiku-5-5"
+NOTE_SCREENING_CAP = 1000
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -227,6 +236,7 @@ def ctx(
         rate_limits=RATE_LIMITS,
         media_bucket=MEDIA_BUCKET,
         shared=shared,
+        note_screening=NoteScreeningConfig(NoteScreeningMode.OFF, SCREENING_MODEL, NOTE_SCREENING_CAP, None),
     )
     return AppContext(
         config=config,
@@ -238,6 +248,7 @@ def ctx(
         metrics=Metrics(METRICS_NAMESPACE, "test", write=metric_lines.append),
         clock=clock,
         media=media,
+        note_screener=OffNoteScreener(),
     )
 
 

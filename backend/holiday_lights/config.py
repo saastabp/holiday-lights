@@ -31,6 +31,14 @@ class ScreeningMode(StrEnum):
     MANUAL = "manual"
 
 
+class NoteScreeningMode(StrEnum):
+    """How the ``api`` Lambda screens notes (``NOTE_SCREENING_MODE``, from ``noteScreeningMode``; §7.5)."""
+
+    CLAUDE = "claude"
+    # Published without a call, as before M5; a stage runs this until its federation rule exists.
+    OFF = "off"
+
+
 @dataclass(frozen=True)
 class RegionSettings:
     """The map region.
@@ -170,6 +178,8 @@ class ApiConfig:
         S3 bucket that photo uploads go to (presigned POSTs are signed for it).
     shared : SharedSettings
         The shared settings.
+    note_screening : NoteScreeningConfig
+        How notes are screened before they are saved (PLAN §7.5).
     """
 
     stage: str
@@ -182,13 +192,16 @@ class ApiConfig:
     rate_limits: Mapping[RateAction, int]
     media_bucket: str
     shared: SharedSettings
+    note_screening: NoteScreeningConfig
 
 
 @dataclass(frozen=True)
 class AnthropicIds:
-    """The Workload Identity Federation IDs the photo processor exchanges its AWS token with (PLAN §9).
+    """The Workload Identity Federation IDs a Lambda exchanges its AWS token with (PLAN §9).
 
-    They name the rule and accounts, and are not secrets.
+    The photo processor and the ``api`` Lambda each have their own federation rule, since a rule matches one
+    exact role; the organization and service account are shared. They name the rule and accounts, and are
+    not secrets.
 
     Parameters
     ----------
@@ -203,6 +216,28 @@ class AnthropicIds:
     federation_rule_id: str
     organization_id: str
     service_account_id: str
+
+
+@dataclass(frozen=True)
+class NoteScreeningConfig:
+    """How the ``api`` Lambda screens notes (PLAN §7.5).
+
+    Parameters
+    ----------
+    mode : NoteScreeningMode
+        ``claude`` to screen each note, ``off`` to publish without a call.
+    model : str
+        Claude model used in ``claude`` mode.
+    daily_cap : int
+        Most Claude calls a day; later notes are held without a call.
+    anthropic : AnthropicIds or None
+        The ``api`` role's federation IDs in ``claude`` mode; None in ``off`` mode, which doesn't use them.
+    """
+
+    mode: NoteScreeningMode
+    model: str
+    daily_cap: int
+    anthropic: AnthropicIds | None
 
 
 @dataclass(frozen=True)
@@ -228,7 +263,7 @@ class ProcessorConfig:
     daily_screening_cap : int
         Most Claude calls a day; later photos go to review without a call.
     anthropic : AnthropicIds or None
-        Federation IDs; always set in ``claude`` mode, None in ``manual`` mode when they are not configured.
+        Federation IDs in ``claude`` mode; None in ``manual`` mode, which doesn't use them.
     shared : SharedSettings
         The shared settings.
     """
@@ -491,6 +526,7 @@ def load_api_config(environ: Mapping[str, str] | None = None) -> ApiConfig:
         If a required variable is missing or invalid.
     """
     env = os.environ if environ is None else environ
+    note_mode = _env_mode(env, "NOTE_SCREENING_MODE", NoteScreeningMode)
     return ApiConfig(
         stage=_env(env, "STAGE"),
         app_version=_env(env, "APP_VERSION"),
@@ -502,6 +538,14 @@ def load_api_config(environ: Mapping[str, str] | None = None) -> ApiConfig:
         rate_limits=parse_rate_limits(_env(env, "RATE_LIMITS")),
         media_bucket=_env(env, "MEDIA_BUCKET"),
         shared=load_shared_settings(),
+        note_screening=NoteScreeningConfig(
+            mode=note_mode,
+            model=_env(env, "SCREENING_MODEL"),
+            daily_cap=_env_positive_int(env, "DAILY_NOTE_SCREENING_CAP"),
+            anthropic=_anthropic_ids(
+                env, f"NOTE_SCREENING_MODE={note_mode}", calls_claude=note_mode is NoteScreeningMode.CLAUDE
+            ),
+        ),
     )
 
 
@@ -536,16 +580,26 @@ def load_refresh_config(environ: Mapping[str, str] | None = None) -> RefreshConf
     )
 
 
-def _anthropic_ids(env: Mapping[str, str], mode: ScreeningMode) -> AnthropicIds | None:
-    """Read the federation IDs: all three, or (in manual mode only) none."""
+def _env_mode[M: StrEnum](environ: Mapping[str, str], name: str, modes: type[M]) -> M:
+    """Return a required mode variable as one of its enum's values, or raise ConfigError."""
+    try:
+        return modes(_env(environ, name))
+    except ValueError as exc:
+        allowed = ", ".join(choice.value for choice in modes)
+        raise ConfigError(f"environment variable {name} must be one of: {allowed}") from exc
+
+
+def _anthropic_ids(env: Mapping[str, str], mode_setting: str, *, calls_claude: bool) -> AnthropicIds | None:
+    """Read the federation IDs: all three in a mode that calls Claude; none are used otherwise."""
+    if not calls_claude:
+        # Ignored, set or not: a stage runs notes off until its api rule exists, while the shared IDs are set.
+        return None
     names = ("ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID")
     values = [env.get(name, "").strip() for name in names]
     if all(values):
         return AnthropicIds(*values)
-    if mode is ScreeningMode.MANUAL and not any(values):
-        return None
     missing = [name for name, value in zip(names, values, strict=True) if not value]
-    raise ConfigError(f"SCREENING_MODE={mode} needs every Anthropic ID; missing: {', '.join(missing)}")
+    raise ConfigError(f"{mode_setting} needs every Anthropic ID; missing: {', '.join(missing)}")
 
 
 def load_processor_config(environ: Mapping[str, str] | None = None) -> ProcessorConfig:
@@ -567,11 +621,7 @@ def load_processor_config(environ: Mapping[str, str] | None = None) -> Processor
         If a required variable is missing or invalid, or ``claude`` mode lacks a federation ID.
     """
     env = os.environ if environ is None else environ
-    try:
-        mode = ScreeningMode(_env(env, "SCREENING_MODE"))
-    except ValueError as exc:
-        allowed = ", ".join(choice.value for choice in ScreeningMode)
-        raise ConfigError(f"environment variable SCREENING_MODE must be one of: {allowed}") from exc
+    mode = _env_mode(env, "SCREENING_MODE", ScreeningMode)
     return ProcessorConfig(
         stage=_env(env, "STAGE"),
         table_name=_env(env, "TABLE_NAME"),
@@ -581,7 +631,7 @@ def load_processor_config(environ: Mapping[str, str] | None = None) -> Processor
         screening_mode=mode,
         screening_model=_env(env, "SCREENING_MODEL"),
         daily_screening_cap=_env_positive_int(env, "DAILY_SCREENING_CAP"),
-        anthropic=_anthropic_ids(env, mode),
+        anthropic=_anthropic_ids(env, f"SCREENING_MODE={mode}", calls_claude=mode is ScreeningMode.CLAUDE),
         shared=load_shared_settings(),
     )
 

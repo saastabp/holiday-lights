@@ -9,6 +9,7 @@ Run it through ``scripts/moderate`` from the repository root, for example::
     scripts/moderate --stage prod hide note <placeId> <noteId>
     scripts/moderate --stage prod recent --days 30
     scripts/moderate --stage prod find reindeer
+    scripts/moderate --stage prod notes
     scripts/moderate --stage prod photos
     scripts/moderate --stage prod approve <placeId> <photoId> --caption "Rooftop reindeer"
     scripts/moderate --stage prod delete display <placeId>
@@ -46,6 +47,7 @@ from holiday_lights.media import (
 from holiday_lights.photo_publish import publish_photo
 from holiday_lights.rate_limit import CLIENT_HASH_HEX_CHARS
 from holiday_lights.screening import CAPTION_MAX_CHARS
+from holiday_lights.screening_outcomes import Decision
 from holiday_lights.season import season_for
 from holiday_lights.site_links import MAP_PLACE_PARAM, SiteLinkError, SiteTarget, parse_site_link
 from holiday_lights.store import (
@@ -416,6 +418,36 @@ def list_review_photos(store: Store, listing: Listing) -> None:
     _out('Add --caption "…" to approve with your own caption; otherwise the suggested one, if any, is used.')
     for photo in photos:
         listing.review_photo(photo)
+
+
+def list_held_notes(store: Store, listing: Listing) -> None:
+    """Print the notes screening held for review, oldest first, with Claude's verdict and the commands.
+
+    A held note is hidden with a ``review`` screening record (PLAN §7.5). One the owner hid, which has no
+    such record, is not listed, and one published with ``unhide`` drops off the list; if it is hidden again
+    later, its record brings it back.
+
+    Parameters
+    ----------
+    store : Store
+        Table access.
+    listing : Listing
+        Prints for the stage and season.
+    """
+    held = [
+        (entry.display, note)
+        for entry in store.season_entries(listing.season)
+        for note in entry.notes
+        if note.status is Visibility.HIDDEN
+        and note.screening is not None
+        and note.screening.decision == Decision.REVIEW
+    ]
+    if not held:
+        _out(f"No notes held for review in season {listing.season}.")
+        return
+    _out("Publish one with unhide, or delete it.")
+    for display, note in sorted(held, key=lambda pair: pair[1].created_at):
+        listing.held_note(display, note)
 
 
 def _season_posts(store: Store, season: int) -> list[tuple[Display, Post]]:
@@ -819,6 +851,7 @@ def build_parser() -> argparse.ArgumentParser:
         "find", help="list the notes and photo captions that contain words, and the commands for each"
     )
     find.add_argument("words", nargs="+", help="each must appear (case is ignored); quote a phrase")
+    commands.add_parser("notes", help="list notes held for review, with Claude's category and reasons")
     commands.add_parser("photos", help="list photos waiting for review, with links to look at them")
     approve = commands.add_parser("approve", help="publish a photo that is waiting for review")
     approve.add_argument("place_id")
@@ -861,6 +894,7 @@ def _commands(
         "unhide": lambda b: set_visibility(b.store, season, args.target, args.ids, Visibility.VISIBLE),
         "recent": lambda b: list_recent(b.store, listing, args.days, args.all, now),
         "find": lambda b: find_posts(b.store, listing, args.words),
+        "notes": lambda b: list_held_notes(b.store, listing),
         "photos": lambda b: list_review_photos(b.store, listing),
         "approve": lambda b: approve_photo(b, season, args.place_id, args.photo_id, args.caption),
         "reject": lambda b: reject_photo(b, season, args.place_id, args.photo_id, now),

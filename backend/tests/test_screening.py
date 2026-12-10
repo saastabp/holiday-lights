@@ -8,8 +8,6 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-import anthropic
-import httpx2
 import pytest
 from anthropic import WorkloadIdentityCredentials
 from anthropic.types import Message
@@ -26,18 +24,26 @@ from holiday_lights.claude_auth import (
 from holiday_lights.config import AnthropicIds, ConfigError, ScreeningMode
 from holiday_lights.screening import (
     CAPTION_MAX_CHARS,
+    CLIENT_MAX_RETRIES,
+    CLIENT_TIMEOUT_SECONDS,
     MAX_TOKENS,
     THINKING_LOG_MAX_CHARS,
-    Basis,
     ClaudeScreener,
-    Decision,
     ManualScreener,
     ScreeningFlags,
     daily_cap_result,
 )
+from holiday_lights.screening_outcomes import Basis, Decision
+from tests.claude_fakes import (
+    CONNECTION_ERROR,
+    MODEL,
+    TIMEOUT_ERROR,
+    FakeClient,
+    FakeMessages,
+    message,
+)
 
-MODEL = "claude-haiku-5-5"
-PHOTO = b"\xff\xd8\xff-not-really-a-jpeg"
+PHOTO =b"\xff\xd8\xff-not-really-a-jpeg"
 IDENTITY_TOKEN = "SENTINEL-IDENTITY-TOKEN-0004"
 IDS = AnthropicIds("fdrl_test", "00000000-0000-4000-8000-000000000000", "svac_test")
 
@@ -53,45 +59,6 @@ def answer(**changes: object) -> str:
     }
     body.update(changes)
     return json.dumps(body)
-
-
-def message(
-    text: str | None, stop_reason: str = "end_turn", thinking: tuple[str, ...] = (), **extra: object
-) -> Message:
-    content = [{"type": "thinking", "thinking": summary, "signature": "sig"} for summary in thinking]
-    content += [{"type": "text", "text": text}] if text is not None else []
-    built = Message.model_validate(
-        {
-            "id": "msg_test",
-            "type": "message",
-            "role": "assistant",
-            "model": MODEL,
-            "content": content,
-            "stop_reason": stop_reason,
-            "stop_sequence": None,
-            "usage": {"input_tokens": 2000, "output_tokens": 300},
-            **extra,
-        }
-    )
-    built._request_id = "req_test"
-    return built
-
-
-@dataclass
-class FakeMessages:
-    reply: Message | Exception
-    calls: list[dict[str, Any]] = field(default_factory=list)
-
-    def create(self, **kwargs: Any) -> Message:
-        self.calls.append(kwargs)
-        if isinstance(self.reply, Exception):
-            raise self.reply
-        return self.reply
-
-
-@dataclass
-class FakeClient:
-    messages: FakeMessages
 
 
 def screen(reply: Message | Exception) -> tuple[Any, FakeMessages]:
@@ -202,8 +169,8 @@ def test_anything_but_a_valid_answer_fails_closed(reply, caplog):
 @pytest.mark.parametrize(
     "error",
     [
-        anthropic.APITimeoutError(request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages")),
-        anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages")),
+        TIMEOUT_ERROR,
+        CONNECTION_ERROR,
         ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "GetWebIdentityToken"),
     ],
 )
@@ -264,8 +231,11 @@ def test_client_uses_workload_identity_even_with_a_key_in_the_environment(monkey
         calls.append("token")
         return IDENTITY_TOKEN
 
-    client = build_claude_client(provide, IDS)
+    client = build_claude_client(
+        provide, IDS, timeout_seconds=CLIENT_TIMEOUT_SECONDS, max_retries=CLIENT_MAX_RETRIES
+    )
     assert isinstance(client.credentials, WorkloadIdentityCredentials)
+    assert (client.timeout, client.max_retries) == (CLIENT_TIMEOUT_SECONDS, CLIENT_MAX_RETRIES)
     assert client.api_key is None
     assert client.auth_token is None
     assert calls == []  # tokens are fetched on first use, not at start-up

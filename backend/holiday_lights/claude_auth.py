@@ -2,6 +2,9 @@
 
 The Lambda role asks STS for a signed web identity token; the SDK exchanges it with Anthropic for a
 short-lived access token, and calls the provider again whenever that token needs refreshing.
+
+The SDK is imported only when a client is built, so the ``api`` Lambda can check its environment at start-up
+without loading it (PLAN §7.5).
 """
 
 from __future__ import annotations
@@ -10,12 +13,10 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
-import anthropic
-from anthropic import WorkloadIdentityCredentials
-
 from holiday_lights.config import AnthropicIds, ConfigError
 
 if TYPE_CHECKING:
+    import anthropic
     from mypy_boto3_sts import STSClient
 
 logger = logging.getLogger(__name__)
@@ -27,9 +28,6 @@ IDENTITY_TOKEN_SECONDS = 900
 # Each of these comes before federation in the SDK's credential order (or sends requests elsewhere), so
 # one set by mistake would silently replace it; start-up refuses instead.
 SHADOWING_ENV_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_BASE_URL")
-# Inside the processor's 60 s Lambda timeout: two attempts of 20 s, plus the token exchange.
-REQUEST_TIMEOUT_SECONDS = 20.0
-MAX_RETRIES = 1
 
 
 def check_environment(environ: Mapping[str, str]) -> None:
@@ -77,7 +75,9 @@ def sts_token_provider(sts: STSClient) -> Callable[[], str]:
     return provide
 
 
-def build_claude_client(token_provider: Callable[[], str], ids: AnthropicIds) -> anthropic.Anthropic:
+def build_claude_client(
+    token_provider: Callable[[], str], ids: AnthropicIds, *, timeout_seconds: float, max_retries: int
+) -> anthropic.Anthropic:
     """Return a Claude client that authenticates through Workload Identity Federation.
 
     Parameters
@@ -87,18 +87,24 @@ def build_claude_client(token_provider: Callable[[], str], ids: AnthropicIds) ->
     ids : AnthropicIds
         Federation rule, organization and service account. The rule covers one workspace, so none is
         named.
+    timeout_seconds : float
+        Per-attempt timeout, which the caller sets to fit its own time limit.
+    max_retries : int
+        Retries after a failed attempt.
 
     Returns
     -------
     anthropic.Anthropic
-        The client, with the timeout and retries the processor's time limit allows.
+        The client.
     """
+    # Imported here so that importing this module doesn't load the SDK (see the module docstring).
+    import anthropic
+    from anthropic import WorkloadIdentityCredentials
+
     credentials = WorkloadIdentityCredentials(
         identity_token_provider=token_provider,
         federation_rule_id=ids.federation_rule_id,
         organization_id=ids.organization_id,
         service_account_id=ids.service_account_id,
     )
-    return anthropic.Anthropic(
-        credentials=credentials, timeout=REQUEST_TIMEOUT_SECONDS, max_retries=MAX_RETRIES
-    )
+    return anthropic.Anthropic(credentials=credentials, timeout=timeout_seconds, max_retries=max_retries)

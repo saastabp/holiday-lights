@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Note screening run on labeled sample notes (backend/scripts/screen_note_samples.py, PLAN §7.5). Example:
+#   scripts/screen-note-samples samples/notes.txt
+# One note per line, after the decision you expect and optionally its category:
+#   approve/fine  Lights on 6 to 10 every night
+#   reject/spam   Cheap solar lights at example.com
+# Sign in first with `ant auth login` (choose the holiday-lights workspace). Each note is one paid call; the
+# run shows an estimate and asks before it starts.
+set -euo pipefail
+
+BACKEND="$(cd "$(dirname "$0")/../backend" && pwd)"
+[ -x "${BACKEND}/.venv/bin/python" ] || {
+  echo "✗ backend/.venv is missing; run scripts/setup-dev first" >&2
+  exit 1
+}
+# Run from where the owner stands (no cd), so a relative file path means what they expect.
+PYTHONPATH="${BACKEND}${PYTHONPATH:+:${PYTHONPATH}}" \
+  exec "${BACKEND}/.venv/bin/python" "${BACKEND}/scripts/screen_note_samples.py" "$@"

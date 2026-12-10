@@ -78,6 +78,23 @@ AWS_MAX_ATTEMPTS=1 aws lambda invoke --profile living --region us-west-2 --cli-r
   The `processor-errors` alarm emails, and the processor's log names the photo. The event isn't sent
   anywhere, because it holds the uploader's raw IP. Its pending item and upload expire within a day.
 
+## Notes and Claude screening (M5)
+
+- The `api` Lambda screens each note before it is saved (PLAN §7.5). Each stage's first M5 deploy runs
+  with `noteScreeningMode: off`, which publishes notes without a call, as before M5. The template refuses
+  `claude` until `anthropicApiFederationRuleId`, `anthropicOrganizationId` and `anthropicServiceAccountId`
+  are all set; the `api` role gets `sts:GetWebIdentityToken` only in `claude` mode.
+- The `api` role has its own federation rule, naming `holiday-lights-<stage>-api` exactly (PLAN §9, step 6);
+  the organization and service account are the photo-processor's.
+- Before switching a stage, run the sample notes on your machine (`scripts/screen-note-samples`, see the
+  repository README); it is paid, so only with the owner's yes.
+- To switch a stage, set `noteScreeningMode: claude` in its params file and redeploy, then post one test note
+  (a paid call). A failed token exchange shows in the api log (`/aws/lambda/holiday-lights-<stage>-api`) as
+  `note_screening.call_failed`; the note is held, and `ScreeningErrors` counts it. The Console's
+  **Workload identity → History** tab gives the reason.
+- The `api` Lambda's timeout is 15 s, so a 5 s Claude call fits after a slow Google lookup; the browser
+  waits 20 s.
+
 ## Alarms
 
 All email the alert topic. Per stage:
@@ -93,10 +110,12 @@ All email the alert topic. Per stage:
 | `refresh-missed` | no successful refresh run for 26 hours (also emails when it recovers) |
 | `processor-errors` | the `photo-processor` crashed, timed out, or couldn't hold a photo for review |
 | `processor-throttles` | the `photo-processor` was throttled; Lambda keeps retrying the upload events |
-| `screening-errors` | 3 or more screening failures in an hour (Claude unreachable, federation denied, bad output); those photos wait in the review queue |
+| `screening-errors` | 3 or more photo or note screening failures in an hour (Claude unreachable, federation denied, bad output); those photos wait in the review queue and those notes are held (`scripts/moderate photos` and `notes`) |
 
 The processor also emails directly: once per photo that Claude itself held back for review, and once a day
-when the daily screening cap is first passed.
+when the daily screening cap is first passed. The `api` Lambda does the same for notes: once per note
+Claude held (the email holds the note's text, Claude's category and reasons, and the commands to publish or
+delete it), and once a day when the note screening cap (1,000) is first passed.
 
 ## Checking
 

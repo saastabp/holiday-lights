@@ -34,7 +34,8 @@ fi
 # to the artifacts bucket first (one small object per changed template).
 TEMPLATE_PREFIX="cloudformation/${STACK}"
 
-echo "==> Deploying ${STACK} in ${REGION} (app ${APP_VERSION}, screening $(param "$STAGE" screeningMode))"
+SCREENING="photos $(param "$STAGE" screeningMode), notes $(param "$STAGE" noteScreeningMode)"
+echo "==> Deploying ${STACK} in ${REGION} (app ${APP_VERSION}, screening ${SCREENING})"
 echo "    code ${CODE_KEY_ARG} @ ${CODE_VERSION}; layer ${LAYER_KEY_ARG} @ ${LAYER_VERSION} ..."
 aws cloudformation deploy \
   --region "$REGION" \
@@ -64,7 +65,9 @@ aws cloudformation deploy \
     "RefreshReservedConcurrency=$(param "$STAGE" refreshReservedConcurrency)" \
     "ProcessorReservedConcurrency=$(param "$STAGE" processorReservedConcurrency)" \
     "ScreeningMode=$(param "$STAGE" screeningMode)" \
+    "NoteScreeningMode=$(param "$STAGE" noteScreeningMode)" \
     "AnthropicFederationRuleId=$(jq -r '.anthropicFederationRuleId' "$PARAMS")" \
+    "AnthropicApiFederationRuleId=$(jq -r '.anthropicApiFederationRuleId // ""' "$PARAMS")" \
     "AnthropicOrganizationId=$(jq -r '.anthropicOrganizationId' "$PARAMS")" \
     "AnthropicServiceAccountId=$(jq -r '.anthropicServiceAccountId' "$PARAMS")" \
     "StageThrottleRate=$(jq -er '.stageThrottle.rate' "$PARAMS")" \

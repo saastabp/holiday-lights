@@ -76,9 +76,21 @@ Parameters:
     Description: >-
       claude screens each photo with Claude through Workload Identity Federation; manual sends every photo
       to the owner's review queue without a call (PLAN 7.2). claude needs all three Anthropic IDs.
-  # The Anthropic IDs are not secrets: they name the federation rule, organization and service account
-  # that this stage's photo-processor role may use (PLAN 9). Empty while a stage runs manual.
+  NoteScreeningMode:
+    Type: String
+    # Quoted: unquoted, YAML reads off as a boolean.
+    AllowedValues: ['claude', 'off']
+    Description: >-
+      claude screens each note with Claude in the api Lambda before it is saved; off publishes notes without
+      a call, as before M5 (PLAN 7.5). claude needs AnthropicApiFederationRuleId and the organization and
+      service account IDs.
+  # The Anthropic IDs are not secrets: they name the federation rules, organization and service account
+  # that this stage's roles may use (PLAN 9). Each rule matches one exact role, so the photo-processor and
+  # the api Lambda have one each. Empty while the role's screening doesn't call Claude.
   AnthropicFederationRuleId:
+    Type: String
+    AllowedPattern: '^(fdrl_[A-Za-z0-9]+)?$'
+  AnthropicApiFederationRuleId:
     Type: String
     AllowedPattern: '^(fdrl_[A-Za-z0-9]+)?$'
   AnthropicOrganizationId:
@@ -117,6 +129,7 @@ Conditions:
   HasRefreshReservedConcurrency: !Not [!Equals [!Ref RefreshReservedConcurrency, '0']]
   HasProcessorReservedConcurrency: !Not [!Equals [!Ref ProcessorReservedConcurrency, '0']]
   IsProd: !Equals [!Ref Stage, prod]
+  ScreensNotesWithClaude: !Equals [!Ref NoteScreeningMode, 'claude']
 
 Rules:
   # A stage's first M3 deploy runs manual; claude is refused until the Workload Identity setup is done.
@@ -130,6 +143,17 @@ Rules:
         AssertDescription: >-
           ScreeningMode claude needs AnthropicFederationRuleId, AnthropicOrganizationId and
           AnthropicServiceAccountId (docs/PLAN.md section 9); use manual until they are set.
+  # A stage's first M5 deploy runs notes off; claude is refused until the api role's rule exists.
+  ClaudeNoteScreeningNeedsFederationIds:
+    RuleCondition: !Equals [!Ref NoteScreeningMode, 'claude']
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref AnthropicApiFederationRuleId, '']]
+          - !Not [!Equals [!Ref AnthropicOrganizationId, '']]
+          - !Not [!Equals [!Ref AnthropicServiceAccountId, '']]
+        AssertDescription: >-
+          NoteScreeningMode claude needs AnthropicApiFederationRuleId, AnthropicOrganizationId and
+          AnthropicServiceAccountId (docs/PLAN.md section 9, step 6); use off until they are set.
 
 Mappings:
   Fixed:
@@ -158,6 +182,10 @@ Mappings:
       Model: claude-haiku-5-5
       # Claude calls a day (Hawaiʻi time); past it, photos go to review without a call.
       DailyCap: '500'
+    NoteScreening:
+      # Claude calls a day for notes (Hawaiʻi time), counted apart from photos; past it, notes are held
+      # without a call (PLAN 7.5). Notes use the photo model above.
+      DailyCap: '1000'
     Media:
       # uploads/ holds files for the processor only; review/ holds what the owner hasn't decided on.
       UploadExpiryDays: 1
@@ -555,6 +583,15 @@ Resources:
                 Effect: Allow
                 Action: sns:Publish
                 Resource: !Ref AlertTopic
+              # Identity tokens for note screening through Workload Identity Federation (PLAN 7.5), only
+              # while it calls Claude. On * as for the processor; the rule on Anthropic's side pins the role.
+              - !If
+                - ScreensNotesWithClaude
+                - Sid: ClaudeIdentityToken
+                  Effect: Allow
+                  Action: sts:GetWebIdentityToken
+                  Resource: '*'
+                - !Ref AWS::NoValue
 
   ApiFunction:
     Type: AWS::Lambda::Function
@@ -565,7 +602,8 @@ Resources:
       Architectures: [arm64]
       Handler: holiday_lights.handlers.api.handler
       MemorySize: 256
-      Timeout: 10
+      # Room for a 5 s Claude call on a note after a slow Google lookup and the token exchange (PLAN 7.1).
+      Timeout: 15
       ReservedConcurrentExecutions: !If [HasReservedConcurrency, !Ref ApiReservedConcurrency, !Ref AWS::NoValue]
       Role: !GetAtt ApiRole.Arn
       Code:
@@ -589,6 +627,12 @@ Resources:
           RATE_LIMITS: !Ref RateLimits
           MEDIA_BUCKET: !Ref MediaBucket
           LOG_LEVEL: !Ref LogLevel
+          NOTE_SCREENING_MODE: !Ref NoteScreeningMode
+          SCREENING_MODEL: !FindInMap [Fixed, Screening, Model]
+          DAILY_NOTE_SCREENING_CAP: !FindInMap [Fixed, NoteScreening, DailyCap]
+          ANTHROPIC_FEDERATION_RULE_ID: !Ref AnthropicApiFederationRuleId
+          ANTHROPIC_ORGANIZATION_ID: !Ref AnthropicOrganizationId
+          ANTHROPIC_SERVICE_ACCOUNT_ID: !Ref AnthropicServiceAccountId
 
   # ---------------------------------------------------------------- photos (PLAN 7.2, 8.2)
 
@@ -1228,14 +1272,16 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
 
-  # Errors send no notice per photo (they go to review); this alarm is how the owner hears of them.
+  # Errors send no notice per photo or note (they are held for review); this alarm is how the owner hears
+  # of them. The api Lambda counts note screening failures in the same metric (PLAN 7.5).
   ScreeningErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: !Sub ${AWS::StackName}-screening-errors
       AlarmDescription: >-
-        Photo screening failed 3 or more times in an hour (Claude unreachable, federation denied, bad
-        output, or a processing error); those photos are waiting in the review queue (PLAN 7.2, 11).
+        Photo or note screening failed 3 or more times in an hour (Claude unreachable, federation denied,
+        bad output, or a processing error); those photos and notes are waiting for review: scripts/moderate
+        photos and notes (PLAN 7.2, 7.5, 11).
       Namespace: !FindInMap [Fixed, Metrics, Namespace]
       MetricName: ScreeningErrors
       Dimensions:

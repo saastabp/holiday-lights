@@ -12,8 +12,6 @@ from datetime import timedelta
 from enum import StrEnum
 from urllib.parse import unquote_plus
 
-from botocore.exceptions import BotoCoreError, ClientError
-
 from holiday_lights.config import ScreeningMode
 from holiday_lights.context import ProcessorContext
 from holiday_lights.images import ImageRejectedError, ProcessedPhoto, process_photo
@@ -26,9 +24,12 @@ from holiday_lights.media import (
     photo_keys,
 )
 from holiday_lights.obs import Metric, logged_request
+from holiday_lights.owner_commands import moderate_command
 from holiday_lights.photo_publish import publish_photo
-from holiday_lights.screening import Basis, Decision, ScreeningResult, daily_cap_result
+from holiday_lights.screening import ScreeningResult, daily_cap_result
+from holiday_lights.screening_outcomes import Basis, Decision
 from holiday_lights.store import (
+    CAP_COUNTER_KEEP_DAYS,
     REJECTED_PHOTO_KEEP_DAYS,
     SCREENING_CAP_PK,
     ApproveOutcome,
@@ -42,9 +43,6 @@ logger = logging.getLogger(__name__)
 OPERATION = "photo-processor"
 CORRELATION_PREFIX = "photo:"
 S3_EVENT_SOURCE = "aws:s3"
-# A day's screening counter outlives its day a little, then TTL removes it.
-CAP_COUNTER_KEEP_DAYS = 2
-NOTICE_SUBJECT = "Holiday Lights ({stage}): {what}"
 # Logged for Claude's three readings when there was no valid answer (manual mode, the daily cap, a failure).
 NO_FLAG = "-"
 REASONS_SEPARATOR = "; "
@@ -85,15 +83,12 @@ def _event_keys(event: Mapping[str, object], bucket: str) -> list[str | None]:
 
 def _notify(ctx: ProcessorContext, what: str, message: str) -> None:
     """Send an owner notice; a failure is logged, never fatal to the photo."""
-    try:
-        ctx.alerts.publish(NOTICE_SUBJECT.format(stage=ctx.config.stage, what=what), message)
-    except (BotoCoreError, ClientError):
-        logger.exception("sns.publish_failed what=%s", what)
+    ctx.alerts.notify(ctx.config.stage, what, message)
 
 
 def _review_command(ctx: ProcessorContext, season: int) -> str:
     """Return the CLI command that lists the photos waiting for review."""
-    return f"scripts/moderate --stage {ctx.config.stage} --season {season} photos"
+    return moderate_command(ctx.config.stage, season, "photos")
 
 
 def _screen(ctx: ProcessorContext, season: int, jpeg: bytes) -> ScreeningResult:

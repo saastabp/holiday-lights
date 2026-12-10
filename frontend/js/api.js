@@ -4,7 +4,8 @@
 import { config } from './config.js';
 import { log } from './log.js';
 
-const TIMEOUT_MS = 12000;
+// Longer than the API Lambda's 15 s timeout: adding a note waits for its screening (PLAN 7.5).
+const TIMEOUT_MS = 20000;
 const NETWORK_MESSAGE = 'Network problem. Check your connection and try again.';
 const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
 
@@ -67,8 +68,11 @@ const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
  * @typedef {object} AddResult
  * @property {DisplaySummary} display
  * @property {boolean} created
- * @property {boolean} [noteAdded]
+ * @property {boolean} [noteAdded] On a display already on the map: the note was saved.
+ * @property {boolean} [noteHeld] The note was saved but held for the owner to check (PLAN 7.5).
  */
+
+/** @typedef {{note: Note} | {held: true}} AddNoteResult Published, or held for the owner to check. */
 
 /** @typedef {{placeId: string} | {address: string} | {lat: number, lng: number}} GeocodeQuery */
 
@@ -94,6 +98,18 @@ export class ApiError extends Error {
     this.code = code;
     this.correlationId = correlationId;
   }
+}
+
+/** The API's code for a note that screening refused; nothing was saved (PLAN 7.5). */
+const NOTE_REJECTED = 'note_rejected';
+
+/**
+ * Whether a failed call was a note that screening refused, which is shown under the note so it can be edited.
+ * @param {unknown} error
+ * @returns {error is ApiError}
+ */
+export function isNoteRejected(error) {
+  return error instanceof ApiError && error.code === NOTE_REJECTED;
 }
 
 /**
@@ -230,11 +246,11 @@ export const api = {
   /**
    * @param {string} placeId
    * @param {string} text
-   * @returns {Promise<{note: Note}>}
+   * @returns {Promise<AddNoteResult>}
    */
   async addNote(placeId, text) {
     const path = `/displays/${encodeURIComponent(placeId)}/notes`;
-    return /** @type {{note: Note}} */ (await call('POST', path, { text }));
+    return /** @type {AddNoteResult} */ (await call('POST', path, { text }));
   },
 
   /**

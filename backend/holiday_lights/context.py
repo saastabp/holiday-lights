@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import logging
 import os
@@ -9,17 +10,19 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
-from zoneinfo import ZoneInfo
 
 import boto3
 import urllib3
 from botocore.config import Config
 
 from holiday_lights.alerts import Alerts
+from holiday_lights.claude_auth import build_claude_client, check_environment, sts_token_provider
 from holiday_lights.config import (
     ApiConfig,
     ConfigError,
     DashboardConfig,
+    NoteScreeningConfig,
+    NoteScreeningMode,
     ProcessorConfig,
     RefreshConfig,
     RegionSettings,
@@ -32,9 +35,10 @@ from holiday_lights.config import (
 from holiday_lights.errors import ApiError, ErrorCode
 from holiday_lights.google_geocode import Geocoder, GoogleGeocoder, PlaceRefresher
 from holiday_lights.media import S3_CLIENT_CONFIG, MediaBucket
+from holiday_lights.note_screening import ClaudeNoteScreener, NoteScreener, OffNoteScreener
 from holiday_lights.obs import Metrics
 from holiday_lights.rate_limit import RateLimiter, client_hash, client_key
-from holiday_lights.season import season_for
+from holiday_lights.season import local_date, season_for
 from holiday_lights.secret_cache import SecretCache
 from holiday_lights.store import Store
 from holiday_lights.web import VIEWER_ADDRESS_HEADER, Request
@@ -44,8 +48,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# AWS SDK calls: fail fast inside the 10 s Lambda timeout, with the SDK's standard retries.
+# AWS SDK calls: fail fast inside the api Lambda's 15 s timeout, with the SDK's standard retries.
 AWS_CLIENT_CONFIG = Config(connect_timeout=2, read_timeout=3, retries={"mode": "standard", "max_attempts": 3})
+# The api Lambda's identity token for a note's Claude call: one short attempt, since the author is waiting
+# and a failure only holds the note (PLAN §7.5).
+NOTE_STS_CLIENT_CONFIG = Config(
+    connect_timeout=1, read_timeout=2, retries={"mode": "standard", "max_attempts": 1}
+)
 GOOGLE_KEY_FIELD = "serverKey"
 ORIGIN_VERIFY_FIELD = "originVerify"
 IP_HASH_SALT_FIELD = "ipHashSalt"
@@ -86,6 +95,8 @@ class AppContext:
         Current time (UTC).
     media : MediaBucket
         The media bucket, for presigned uploads.
+    note_screener : NoteScreener
+        Claude, or the ``off`` screener that publishes every note (PLAN §7.5).
     """
 
     config: ApiConfig
@@ -97,6 +108,22 @@ class AppContext:
     metrics: Metrics
     clock: Callable[[], datetime]
     media: MediaBucket
+    note_screener: NoteScreener
+
+    def local_day(self, moment: datetime) -> str:
+        """Return the date of a moment on Kauaʻi, which the daily note screening cap counts by.
+
+        Parameters
+        ----------
+        moment : datetime
+            Timezone-aware moment.
+
+        Returns
+        -------
+        str
+            ``yyyy-mm-dd``.
+        """
+        return local_date(moment, self.config.shared.season.timezone)
 
     def season_of(self, moment: datetime) -> int:
         """Return the season a moment belongs to.
@@ -236,7 +263,7 @@ class ProcessorContext:
         str
             ``yyyy-mm-dd``.
         """
-        return moment.astimezone(ZoneInfo(self.config.shared.season.timezone)).date().isoformat()
+        return local_date(moment, self.config.shared.season.timezone)
 
 
 @dataclass(frozen=True)
@@ -266,6 +293,17 @@ def _google_geocoder(secrets: SecretCache, secret_id: str, region: RegionSetting
     return GoogleGeocoder(urllib3.PoolManager(), lambda: secrets.field(secret_id, GOOGLE_KEY_FIELD), region)
 
 
+def _note_screener(settings: NoteScreeningConfig, session: boto3.session.Session) -> NoteScreener:
+    """Return the ``api`` Lambda's note screener; in ``claude`` mode its client is built on the first note."""
+    if settings.mode is NoteScreeningMode.OFF:
+        return OffNoteScreener()
+    if settings.anthropic is None:
+        raise ConfigError("claude note screening needs the Anthropic federation IDs")
+    sts = session.client("sts", config=NOTE_STS_CLIENT_CONFIG)
+    make_client = functools.partial(build_claude_client, sts_token_provider(sts), settings.anthropic)
+    return ClaudeNoteScreener(make_client, settings.model)
+
+
 def build_api_context() -> AppContext:
     """Create the configuration and the shared AWS and HTTP clients for the ``api`` Lambda.
 
@@ -277,10 +315,16 @@ def build_api_context() -> AppContext:
     Raises
     ------
     holiday_lights.config.ConfigError
-        If the environment or the settings file is invalid.
+        If the environment or the settings file is invalid, or a variable that would override Workload
+        Identity Federation is set.
     """
+    check_environment(os.environ)
     config = load_api_config()
     session = boto3.session.Session()
+    note_screener = _note_screener(config.note_screening, session)
+    logger.info(
+        "api.start note_screening=%s model=%s", config.note_screening.mode, config.note_screening.model
+    )
     secrets = SecretCache(session.client("secretsmanager", config=AWS_CLIENT_CONFIG))
     store = Store(session.client("dynamodb", config=AWS_CLIENT_CONFIG), config.table_name)
     return AppContext(
@@ -293,6 +337,7 @@ def build_api_context() -> AppContext:
         metrics=Metrics(config.metrics_namespace, config.stage),
         clock=utc_now,
         media=MediaBucket(session.client("s3", config=S3_CLIENT_CONFIG), config.media_bucket),
+        note_screener=note_screener,
     )
 
 
@@ -336,10 +381,14 @@ def build_processor_context() -> ProcessorContext:
         If the environment or the settings file is invalid, or a variable that would override Workload
         Identity Federation is set.
     """
-    # Imported here, not at the top: they load the Claude SDK, which only this Lambda needs, so the api
-    # Lambda's cold start doesn't pay for it.
-    from holiday_lights.claude_auth import build_claude_client, check_environment, sts_token_provider
-    from holiday_lights.screening import ClaudeScreener, ManualScreener
+    # Imported here, not at the top: it loads the Claude SDK, which the api Lambda loads only when it
+    # screens its first note, so its cold start doesn't pay for it.
+    from holiday_lights.screening import (
+        CLIENT_MAX_RETRIES,
+        CLIENT_TIMEOUT_SECONDS,
+        ClaudeScreener,
+        ManualScreener,
+    )
 
     check_environment(os.environ)
     config = load_processor_config()
@@ -349,9 +398,13 @@ def build_processor_context() -> ProcessorContext:
         if config.anthropic is None:
             raise ConfigError("claude screening mode needs the Anthropic federation IDs")
         sts = session.client("sts", config=AWS_CLIENT_CONFIG)
-        screener = ClaudeScreener(
-            build_claude_client(sts_token_provider(sts), config.anthropic), config.screening_model
+        client = build_claude_client(
+            sts_token_provider(sts),
+            config.anthropic,
+            timeout_seconds=CLIENT_TIMEOUT_SECONDS,
+            max_retries=CLIENT_MAX_RETRIES,
         )
+        screener = ClaudeScreener(client, config.screening_model)
     else:
         screener = ManualScreener()
     logger.info("processor.start mode=%s model=%s", config.screening_mode, config.screening_model)

@@ -20,8 +20,9 @@ echo "==> pytest"
 echo "==> cfn-lint"
 "${BIN}/cfn-lint" infra/*.yaml
 echo "==> shellcheck"
-"${BIN}/shellcheck" -x scripts/lib.sh scripts/check scripts/deploy scripts/deploy-infra scripts/deploy-web \
-  scripts/dev-config scripts/lock-deps scripts/moderate scripts/package scripts/setup-dev scripts/smoke
+"${BIN}/shellcheck" -x scripts/lib.sh scripts/check scripts/compare-models scripts/deploy scripts/deploy-infra \
+  scripts/deploy-web scripts/dev-config scripts/lock-deps scripts/moderate scripts/package \
+  scripts/screen-note-samples scripts/setup-dev scripts/smoke
 echo "==> eslint"
 npx --no-install eslint frontend
 echo "==> tsc (checkJs)"

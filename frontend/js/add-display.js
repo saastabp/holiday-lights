@@ -2,9 +2,9 @@
 // from "Did you mean…?" when the match is loose; confirm with a preview pin; add an optional note and
 // photos. The photos are uploaded after the display is saved, with their progress in its panel.
 
-import { api, describeError } from './api.js';
+import { api, describeError, isNoteRejected } from './api.js';
 import { byId, el } from './dom.js';
-import { distanceLabel, notesLabel } from './format.js';
+import { addedMessage, distanceLabel, notesLabel } from './format.js';
 import { contains } from './geo.js';
 import { log } from './log.js';
 import { charsLeft, normalizeText } from './text.js';
@@ -43,6 +43,7 @@ export class AddFlow {
     this.choices = byId('choices', HTMLUListElement);
     this.message = byId('add-message', HTMLElement);
     this.note = byId('add-note', HTMLTextAreaElement);
+    this.noteError = byId('add-note-error', HTMLElement);
     this.counter = byId('add-counter', HTMLElement);
     this.photos = byId('add-photos', HTMLInputElement);
     this.photosHint = byId('add-photos-hint', HTMLElement);
@@ -77,7 +78,10 @@ export class AddFlow {
       event.preventDefault();
       void this.save();
     });
-    this.note.addEventListener('input', () => this.updateCounter());
+    this.note.addEventListener('input', () => {
+      this.showNoteError('');
+      this.updateCounter();
+    });
     this.photos.addEventListener('change', () => this.updateCounter());
     byId('add-close', HTMLButtonElement).addEventListener('click', () => this.close());
     this.sheet.addEventListener('keydown', (event) => {
@@ -118,6 +122,7 @@ export class AddFlow {
     byId('add-step-choose', HTMLElement).hidden = step !== 'choose';
     byId('add-step-confirm', HTMLElement).hidden = step !== 'confirm';
     this.showMessage('');
+    this.showNoteError('');
   }
 
   /**
@@ -127,6 +132,15 @@ export class AddFlow {
   showMessage(text, reference) {
     this.message.textContent = reference ? `${text} (Ref: ${reference})` : text;
     this.message.hidden = text === '';
+  }
+
+  /**
+   * Why the note can't be posted, under the note, so it can be edited and sent again.
+   * @param {string} text Empty hides it.
+   */
+  showNoteError(text) {
+    this.noteError.textContent = text;
+    this.noteError.hidden = text === '';
   }
 
   /**
@@ -393,15 +407,15 @@ export class AddFlow {
       this.setBusy(false);
       this.close();
       this.options.onAdded(result, photos);
-      if (result.created) {
-        toast('Added! Your tree is on the map. Mahalo!');
-      } else if (result.noteAdded) {
-        toast('Already on the map — your note was added.');
-      } else {
-        toast('Already on the map.');
-      }
+      toast(addedMessage(result));
     } catch (error) {
       this.setBusy(false);
+      if (isNoteRejected(error)) {
+        // Nothing was saved: the sheet stays open with the note, to be edited and sent again.
+        this.showNoteError(error.message);
+        this.note.focus();
+        return;
+      }
       const { message, reference } = describeError(error, 'Could not add the display.');
       this.showMessage(message, reference);
     }

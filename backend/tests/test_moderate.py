@@ -7,7 +7,7 @@ import re
 import shlex
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
 import boto3
@@ -581,3 +581,44 @@ def test_find_needs_more_than_an_okina(store: Store, backends: Backends, capsys,
     _add(store, "Big tree")
     with pytest.raises(CliError, match="at least one word"):
         _listed(backends, capsys, "find", *words)
+
+
+HELD_SCREENING = Screening(
+    "claude", "claude-haiku-5-5", "review", ("names a private person",), category="personal"
+)
+
+
+def _held_note(store: Store, place_id: str, text: str, when: datetime, screening: Screening | None) -> Note:
+    note = Note(new_item_id(when), place_id, text, Visibility.HIDDEN, when, CLIENT, screening=screening)
+    assert store.add_note(2026, note, 100) is AddNoteOutcome.ADDED
+    return note
+
+
+def test_notes_lists_held_notes_oldest_first_with_claudes_verdict(store: Store, backends: Backends, capsys):
+    _add(store, "Big tree")
+    _other_display(store)
+    newer = _held_note(store, OTHER_PLACE, "Call Kimo after 9", NOW - timedelta(hours=1), HELD_SCREENING)
+    older = _held_note(store, PLACE_ID, "Ask for Leilani", NOW - timedelta(days=2), HELD_SCREENING)
+    # Not held: hidden by the owner (no record, or one Claude approved), or published from review.
+    _held_note(store, PLACE_ID, "Hidden by hand", NOW, None)
+    _held_note(store, PLACE_ID, "Approved, then hidden", NOW, replace(HELD_SCREENING, decision="approve"))
+    published = Note(new_item_id(NOW), PLACE_ID, "Published", Visibility.VISIBLE, NOW, CLIENT, HELD_SCREENING)
+    assert store.add_note(2026, published, 100) is AddNoteOutcome.ADDED
+
+    out = _listed(backends, capsys, "notes")
+    assert _headings(out) == [f"note {PLACE_ID} {older.note_id}", f"note {OTHER_PLACE} {newer.note_id}"]
+    assert "screening: claude (claude-haiku-5-5) said review (personal): names a private person" in out
+    assert "Ask for Leilani" in out
+    assert MAP_LINK in out
+    found = {}
+    for label, words in _printed_commands(out):
+        args = build_parser().parse_args(words)
+        assert (args.stage, args.season, args.command) == ("dev", 2026, label)
+        found[tuple(words[4:])] = label
+    assert ("unhide", "note", PLACE_ID, older.note_id) in found
+    assert ("delete", "note", OTHER_PLACE, newer.note_id) in found
+
+
+def test_notes_says_when_none_are_held(store: Store, backends: Backends, capsys):
+    _add(store, "Big tree")
+    assert "No notes held for review in season 2026." in _listed(backends, capsys, "notes")

@@ -15,6 +15,8 @@ class ErrorCode(StrEnum):
     LIMIT_REACHED = "limit_reached"
     OUTSIDE_AREA = "outside_area"
     NO_MATCH = "no_match"
+    # Note screening refused the note; nothing was saved (PLAN §7.5).
+    NOTE_REJECTED = "note_rejected"
     RATE_LIMITED = "rate_limited"
     INTERNAL = "internal"
     UPSTREAM_UNAVAILABLE = "upstream_unavailable"
@@ -27,6 +29,7 @@ _STATUS_BY_CODE: dict[ErrorCode, HTTPStatus] = {
     ErrorCode.LIMIT_REACHED: HTTPStatus.CONFLICT,
     ErrorCode.OUTSIDE_AREA: HTTPStatus.UNPROCESSABLE_ENTITY,
     ErrorCode.NO_MATCH: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.NOTE_REJECTED: HTTPStatus.UNPROCESSABLE_ENTITY,
     ErrorCode.RATE_LIMITED: HTTPStatus.TOO_MANY_REQUESTS,
     ErrorCode.INTERNAL: HTTPStatus.INTERNAL_SERVER_ERROR,
     ErrorCode.UPSTREAM_UNAVAILABLE: HTTPStatus.SERVICE_UNAVAILABLE,

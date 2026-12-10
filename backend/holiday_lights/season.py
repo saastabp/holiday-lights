@@ -45,3 +45,34 @@ def season_for(moment: datetime, timezone: str, start_month: int) -> int:
     if local.month >= start_month:
         return local.year
     return local.year - 1
+
+
+def local_date(moment: datetime, timezone: str) -> str:
+    """Return the date of a moment on Kauaʻi, which the daily screening caps count by.
+
+    Parameters
+    ----------
+    moment : datetime
+        Timezone-aware moment.
+    timezone : str
+        IANA time zone, e.g. ``Pacific/Honolulu``.
+
+    Returns
+    -------
+    str
+        ``yyyy-mm-dd``.
+
+    Raises
+    ------
+    ValueError
+        If ``moment`` is naive.
+
+    Examples
+    --------
+    >>> from datetime import UTC
+    >>> local_date(datetime(2026, 12, 10, 4, tzinfo=UTC), "Pacific/Honolulu")
+    '2026-12-09'
+    """
+    if moment.tzinfo is None:
+        raise ValueError("moment must be timezone-aware")
+    return moment.astimezone(ZoneInfo(timezone)).date().isoformat()

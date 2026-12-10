@@ -34,20 +34,15 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from holiday_lights.config import Limits, load_shared_settings
 from holiday_lights.images import PILLOW_JPEG_FORMAT, ImageRejectedError, process_photo
-from holiday_lights.screening import Basis, ClaudeScreener, Decision, Screener
+from holiday_lights.screening import ClaudeScreener, Screener
+from holiday_lights.screening_outcomes import Basis, Decision
+from scripts.claude_runs import CallRecorder, RunError, Usage, ask, cost_usd, recording, signed_in_client
 
 logger = logging.getLogger("compare_models")
 
 # The first is the production model (the stack's Fixed mapping; a test keeps them equal); the rest are
 # compared with it.
 DEFAULT_MODELS = ("claude-haiku-5-5", "claude-opus-5-5")
-# List prices in US dollars per million tokens (input, output) for prompts of 100K tokens or fewer, as of
-# 2026-12. Check the Claude pricing page before relying on them; an unknown model shows no cost.
-PRICES_PER_MTOK: Mapping[str, tuple[float, float]] = {
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-opus-5-5": (4.00, 20.00),
-}
-TOKENS_PER_MTOK = 1_000_000
 # For the estimate before the run: dev's first screening used 1,580 input and 104 output tokens; the output
 # figure leaves room for a model that thinks more.
 ESTIMATE_INPUT_TOKENS = 1_600
@@ -63,7 +58,6 @@ SAMPLE_MAX_PIXELS = 200_000_000
 # Room for the slower model; the production client allows 20 s.
 REQUEST_TIMEOUT_SECONDS = 60.0
 MAX_RETRIES = 2
-CONFIRM_ANSWERS = ("y", "yes")
 # The screener's log line for a call that returned (holiday_lights.screening); a test keeps this in step.
 CALL_LOG = re.compile(r"^screening\.call .*latency_ms=(\d+) input_tokens=(\d+) output_tokens=(\d+)")
 SCREENING_LOGGER = "holiday_lights.screening"
@@ -73,27 +67,6 @@ UNLABELED = "unlabeled"
 # Hidden folders (editor or system caches) are not sample categories.
 HIDDEN_PREFIX = "."
 COLUMN_GAP = 2
-
-
-class RunError(Exception):
-    """A problem to report without a traceback."""
-
-
-@dataclass(frozen=True)
-class Usage:
-    """What one call took and cost.
-
-    Parameters
-    ----------
-    latency_ms : int
-        Time for the call.
-    input_tokens, output_tokens : int
-        Tokens billed.
-    """
-
-    latency_ms: int
-    input_tokens: int
-    output_tokens: int
 
 
 @dataclass(frozen=True)
@@ -205,62 +178,9 @@ class PhotoResult:
         return not self.agree or any(self.missed_label(outcome) for outcome in self.outcomes)
 
 
-class CallRecorder(logging.Handler):
-    """Keeps the latency and tokens the screener logs for each call that returns."""
-
-    def __init__(self) -> None:
-        super().__init__(logging.INFO)
-        self._latest: Usage | None = None
-
-    def emit(self, record: logging.LogRecord) -> None:
-        """Keep the usage from a ``screening.call`` line.
-
-        Parameters
-        ----------
-        record : logging.LogRecord
-            Any record from the screening logger.
-        """
-        match = CALL_LOG.search(record.getMessage())
-        if match:
-            latency, input_tokens, output_tokens = (int(group) for group in match.groups())
-            self._latest = Usage(latency, input_tokens, output_tokens)
-
-    def take(self) -> Usage | None:
-        """Return the usage logged since the last take, and forget it.
-
-        Returns
-        -------
-        Usage or None
-            None if no call returned since (it failed, or none was made).
-        """
-        latest, self._latest = self._latest, None
-        return latest
-
-
 def _out(line: str = "") -> None:
     """Write one line of results to stdout."""
     sys.stdout.write(f"{line}\n")
-
-
-def cost_usd(model: str, input_tokens: int, output_tokens: int) -> float | None:
-    """Return the list price of some tokens, or None for a model without a price here.
-
-    Parameters
-    ----------
-    model : str
-        Model ID.
-    input_tokens, output_tokens : int
-        Tokens.
-
-    Returns
-    -------
-    float or None
-        US dollars.
-    """
-    prices = PRICES_PER_MTOK.get(model)
-    if prices is None:
-        return None
-    return (input_tokens * prices[0] + output_tokens * prices[1]) / TOKENS_PER_MTOK
 
 
 def expected_decision(folder_name: str) -> Decision | None:
@@ -581,11 +501,6 @@ def estimate_usd(models: Sequence[str], photo_count: int) -> float | None:
     return photo_count * sum(cost for cost in costs if cost is not None)
 
 
-def _ask(question: str) -> bool:
-    """Ask a yes/no question on the terminal."""
-    return input(f"{question} [y/N] ").strip().lower() in CONFIRM_ANSWERS
-
-
 def run(
     args: argparse.Namespace,
     make_screener: Callable[[str], Screener],
@@ -626,16 +541,8 @@ def run(
     question = f"Screen {len(photos)} photos with {', '.join(models)}: {calls} calls, {price}?"
     if not args.yes and not confirm(question):
         raise RunError("cancelled; nothing was sent")
-    recorder = CallRecorder()
-    screening_logger = logging.getLogger(SCREENING_LOGGER)
-    saved_level = screening_logger.level
-    screening_logger.setLevel(logging.INFO)
-    screening_logger.addHandler(recorder)
-    try:
+    with recording(SCREENING_LOGGER, CALL_LOG) as recorder:
         results = screen_all(photos, {model: make_screener(model) for model in models}, recorder, _out)
-    finally:
-        screening_logger.removeHandler(recorder)
-        screening_logger.setLevel(saved_level)
     _out()
     for line in report(results, models):
         _out(line)
@@ -679,16 +586,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 @functools.cache
 def _signed_in_client() -> anthropic.Anthropic:
-    """Return a client on the Console sign-in, checked with a free request (built once, when first needed)."""
-    try:
-        client = anthropic.Anthropic(timeout=REQUEST_TIMEOUT_SECONDS, max_retries=MAX_RETRIES)
-        client.models.list(limit=1)
-    # TypeError: the SDK's "Could not resolve authentication method" when no credential is found.
-    except (anthropic.AnthropicError, TypeError) as exc:
-        raise RunError(
-            f"Claude credentials not accepted ({type(exc).__name__}); sign in with `ant auth login`"
-        ) from exc
-    return client
+    """Return a client on the Console sign-in (built once, when first needed)."""
+    return signed_in_client(timeout_seconds=REQUEST_TIMEOUT_SECONDS, max_retries=MAX_RETRIES)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -712,7 +611,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
         # The client is made only after the owner says yes, so a bad folder never reaches the API.
-        run(args, lambda model: ClaudeScreener(_signed_in_client(), model), _ask)
+        run(args, lambda model: ClaudeScreener(_signed_in_client(), model), ask)
     except RunError as exc:
         logger.error("%s", exc)  # noqa: TRY400 -- an expected error; no traceback wanted
         return 1

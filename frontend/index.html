@@ -96,8 +96,10 @@
         </div>
         <form id="confirm-form">
           <label for="add-note">Note (optional)</label>
-          <textarea id="add-note" rows="3" placeholder="What makes these lights special?"></textarea>
+          <textarea id="add-note" rows="3" placeholder="What makes these lights special?"
+            aria-describedby="add-note-error"></textarea>
           <div class="note-form__row"><span id="add-counter" class="counter" aria-live="polite"></span></div>
+          <p id="add-note-error" class="error" role="alert" hidden></p>
           <label for="add-photos">Photos (optional)</label>
           <input id="add-photos" type="file" accept="image/*" multiple aria-describedby="add-photos-hint">
           <p id="add-photos-hint" class="counter" aria-live="polite"></p>
@@ -146,7 +148,8 @@
         and you'd like it removed, open it and choose <strong>Report → This is my home</strong>; we act on
         these promptly. We store the places, notes and photos people add, and a scrambled (hashed) form of your
         IP address to limit abuse; we never store your IP address itself. Google Maps provides the map and
-        the address lookups.</p>
+        the address lookups, and Anthropic's Claude AI checks the photos and notes people add before they
+        appear.</p>
     </div>
     <footer class="modal__footer">
       <a href="https://360balancedliving.com" target="_blank" rel="noopener" class="credit">

@@ -1,4 +1,8 @@
-// Short labels shared by the card and the add sheet.
+// Short labels and messages shared by the card, the panel and the add sheet.
+
+/** After adding a note in the panel: published, or held for the owner to check (PLAN 5.4, 7.5). */
+export const NOTE_ADDED = 'Mahalo! Your note was added.';
+export const NOTE_HELD = 'Mahalo! Your note will appear after a quick check.';
 
 /**
  * "3 notes" / "1 note" / "No notes yet".
@@ -32,4 +36,21 @@ export function photosLabel(count) {
 export function distanceLabel(meters) {
   const rounded = Math.round(meters);
   return rounded < 1 ? 'here' : `${rounded} m away`;
+}
+
+/**
+ * The toast after "Add to map": what happened, and whether the note waits for a check (PLAN 5.3, 7.5).
+ * @param {{created: boolean, noteAdded?: boolean, noteHeld?: boolean}} result
+ * @returns {string}
+ */
+export function addedMessage(result) {
+  if (result.created) {
+    return result.noteHeld
+      ? 'Added! Your tree is on the map. Your note will appear after a quick check.'
+      : 'Added! Your tree is on the map. Mahalo!';
+  }
+  if (result.noteHeld) {
+    return 'Already on the map — your note will appear after a quick check.';
+  }
+  return result.noteAdded ? 'Already on the map — your note was added.' : 'Already on the map.';
 }

@@ -13,25 +13,25 @@ import pytest
 
 from holiday_lights.config import load_shared_settings
 from holiday_lights.images import SCREENING_MAX_EDGE_PX
-from holiday_lights.screening import Basis, ClaudeScreener, Decision, Screener
+from holiday_lights.screening import ClaudeScreener, Screener
+from holiday_lights.screening_outcomes import Basis, Decision
+from scripts.claude_runs import RunError, Usage, cost_usd
 from scripts.compare_models import (
     BROWSER_QUALITIES,
     DEFAULT_MODELS,
     Outcome,
     PhotoResult,
-    RunError,
-    Usage,
     browser_jpeg,
     build_parser,
-    cost_usd,
     expected_decision,
     find_photos,
     report,
     run,
 )
+from tests.claude_fakes import FakeClient, FakeMessages, message
 from tests.conftest import REPO_ROOT
 from tests.images import jpeg, opened, png
-from tests.test_screening import FakeClient, FakeMessages, answer, message
+from tests.test_screening import answer
 
 LIMITS = load_shared_settings().limits
 PERCENT = 100

@@ -1,12 +1,29 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { distanceLabel, notesLabel } from '../js/format.js';
+import { addedMessage, distanceLabel, notesLabel } from '../js/format.js';
 
 test('notes label counts in words', () => {
   assert.equal(notesLabel(0), 'No notes yet');
   assert.equal(notesLabel(1), '1 note');
   assert.equal(notesLabel(12), '12 notes');
+});
+
+test('the added message says when a note waits for a check', () => {
+  assert.equal(addedMessage({ created: true, noteHeld: false }), 'Added! Your tree is on the map. Mahalo!');
+  assert.equal(
+    addedMessage({ created: true, noteHeld: true }),
+    'Added! Your tree is on the map. Your note will appear after a quick check.',
+  );
+  assert.equal(
+    addedMessage({ created: false, noteAdded: true, noteHeld: true }),
+    'Already on the map — your note will appear after a quick check.',
+  );
+  assert.equal(
+    addedMessage({ created: false, noteAdded: true, noteHeld: false }),
+    'Already on the map — your note was added.',
+  );
+  assert.equal(addedMessage({ created: false, noteAdded: false, noteHeld: false }), 'Already on the map.');
 });
 
 test('distance label rounds to whole metres', () => {

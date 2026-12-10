@@ -1,22 +1,30 @@
 """What the owner CLI prints about displays, notes and photos: details, links and commands to paste.
 
 ``scripts.moderate`` reads and changes the table; this module only formats what it found. Every printed
-command is one of that CLI's own, built with ``shlex`` so it pastes as is, and the tests parse each one back
-through its parser, so the two can't drift apart.
+command is one of that CLI's own, quoted so it pastes as is (``owner_commands``), and the tests parse each
+one back through its parser, so the two can't drift apart.
 """
 
 from __future__ import annotations
 
-import shlex
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from holiday_lights.media import MediaBucket
+from holiday_lights.owner_commands import moderate_command
 from holiday_lights.site_links import map_url, photo_view_url
-from holiday_lights.store import Display, DisplayEntry, Note, Photo, PhotoStatus, Visibility, iso_utc
+from holiday_lights.store import (
+    Display,
+    DisplayEntry,
+    Note,
+    Photo,
+    PhotoStatus,
+    Screening,
+    Visibility,
+    iso_utc,
+)
 
-# How the owner runs the CLI from the repository root; used in the commands printed.
-SCRIPT = "scripts/moderate"
+SCREENING_REASONS_SEPARATOR = "; "
 # What hide, unhide and delete act on; the CLI's parser takes the same words.
 DISPLAY = "display"
 NOTE = "note"
@@ -156,15 +164,33 @@ class Listing:
             A photo in review.
         """
         self.write(f"{photo.place_id} {photo.photo_id}  {iso_utc(photo.created_at)}  by={photo.client_hash}")
-        screening = photo.screening
-        if screening is not None:
-            model = f" ({screening.model})" if screening.model else ""
-            verdict = f"{screening.decision}: {'; '.join(screening.reasons)}"
-            self.write(f"{DETAIL_INDENT}screening: {screening.mode}{model} said {verdict}")
+        if photo.screening is not None:
+            self._verdict(photo.screening)
         if photo.caption:
             self.write(f"{DETAIL_INDENT}suggested caption: {photo.caption}")
         self._view_link(photo)
         self._commands(_photo_commands(photo))
+
+    def held_note(self, display: Display, note: Note) -> None:
+        """Print a note screening held for review: Claude's verdict, the text, its map link and commands.
+
+        Parameters
+        ----------
+        display : Display
+            The note's display; its map link is printed when it is on the map.
+        note : Note
+            A held note.
+        """
+        link = self._map_link(note.place_id) if display.map_coords() is not None else None
+        self._note(note, f"note {note.place_id} {note.note_id}", link, note.screening)
+
+    def _verdict(self, screening: Screening) -> None:
+        """Print how an item was screened: mode, model, decision, category if any, and reasons."""
+        model = f" ({screening.model})" if screening.model else ""
+        category = f" ({screening.category})" if screening.category else ""
+        reasons = SCREENING_REASONS_SEPARATOR.join(screening.reasons)
+        said = f"{screening.decision}{category}: {reasons}"
+        self.write(f"{DETAIL_INDENT}screening: {screening.mode}{model} said {said}")
 
     def _map_link(self, place_id: str) -> str:
         """Return the site's link to a display on the map."""
@@ -177,8 +203,7 @@ class Listing:
     def _commands(self, commands: Sequence[Command]) -> None:
         """Print ready-to-paste commands for this stage and season, each labelled with what it does."""
         for label, words in commands:
-            line = shlex.join([SCRIPT, "--stage", self.stage, "--season", str(self.season), *words])
-            self._detail(label, line)
+            self._detail(label, moderate_command(self.stage, self.season, *words))
 
     def _view_link(self, photo: Photo) -> None:
         """Print a photo's link, if it has a file to look at."""
@@ -186,10 +211,14 @@ class Listing:
         if view is not None:
             self._detail("view", view)
 
-    def _note(self, note: Note, heading: str, map_link: str | None) -> None:
-        """Print a note: heading, status, time and author, then its text, map link if any and commands."""
+    def _note(
+        self, note: Note, heading: str, map_link: str | None, screening: Screening | None = None
+    ) -> None:
+        """Print a note: heading, status, time, author, any verdict, text, any map link, and commands."""
         added = iso_utc(note.created_at)
         self.write(f"{heading}  {note.status:<{NOTE_STATUS_WIDTH}} {added}  by={note.client_hash}")
+        if screening is not None:
+            self._verdict(screening)
         self.write(f"{DETAIL_INDENT}{note.text}")
         if map_link is not None:
             self._detail("map", map_link)

@@ -2,9 +2,9 @@
 // panel loads the notes and photos from the API and the address live from Google (addresses are never
 // stored). The visitor's own uploads show in the panel, marked "Checking…", until they are approved.
 
-import { api, describeError } from './api.js';
+import { api, describeError, isNoteRejected } from './api.js';
 import { byId, el } from './dom.js';
-import { notesLabel, photosLabel } from './format.js';
+import { NOTE_ADDED, NOTE_HELD, notesLabel, photosLabel } from './format.js';
 import { directionsUrl } from './links.js';
 import { log } from './log.js';
 import { PhotoError } from './photos.js';
@@ -527,45 +527,62 @@ export class DisplayDetailsView {
     });
     const counter = el('span', { className: 'counter', text: `${max} left`, attrs: { 'aria-live': 'polite' } });
     const submit = el('button', { className: 'button button--primary', text: 'Add note', attrs: { type: 'submit' } });
+    // Why screening refused the note, under it, so it can be edited and sent again (PLAN 7.5).
+    const rejected = el('p', { className: 'error', attrs: { id: 'note-error', role: 'alert' } });
+    rejected.hidden = true;
+    input.setAttribute('aria-describedby', 'note-error');
     submit.disabled = true;
     input.addEventListener('input', () => {
       const left = charsLeft(input.value, max);
       counter.textContent = left >= 0 ? `${left} left` : `${-left} too many`;
       submit.disabled = left < 0 || normalizeText(input.value) === '';
+      rejected.hidden = true;
     });
     const form = el('form', { className: 'note-form' }, [
       el('label', { text: 'Add a note', attrs: { for: 'note-input' } }),
       input,
       el('div', { className: 'note-form__row' }, [counter, submit]),
+      rejected,
     ]);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      void this.submitNote(display, input, submit, list);
+      void this.submitNote(display, { input, submit, rejected }, list);
     });
     return form;
   }
 
   /**
+   * Send the note: a published one joins the list, a held one doesn't, and a rejected one stays in the box.
    * @param {DisplaySummary} display
-   * @param {HTMLTextAreaElement} input
-   * @param {HTMLButtonElement} submit
+   * @param {{input: HTMLTextAreaElement, submit: HTMLButtonElement, rejected: HTMLElement}} form
    * @param {HTMLUListElement} list
    */
-  async submitNote(display, input, submit, list) {
+  async submitNote(display, { input, submit, rejected }, list) {
     submit.disabled = true;
     try {
-      const { note } = await api.addNote(display.placeId, normalizeText(input.value));
+      const result = await api.addNote(display.placeId, normalizeText(input.value));
+      input.value = '';
+      if ('held' in result) {
+        toast(NOTE_HELD);
+        return;
+      }
+      const { note } = result;
       list.querySelector('.muted')?.remove();
       list.append(this.noteItem(display.placeId, note));
-      input.value = '';
       const updated = { ...display, noteCount: display.noteCount + 1, summary: display.summary ?? note.text };
       this.current = updated;
       this.options.onChanged(updated);
-      toast('Mahalo! Your note was added.');
+      toast(NOTE_ADDED);
     } catch (error) {
+      submit.disabled = false;
+      if (isNoteRejected(error)) {
+        rejected.textContent = error.message;
+        rejected.hidden = false;
+        input.focus();
+        return;
+      }
       const { message, reference } = describeError(error, 'Could not add the note.');
       toast(message, { tone: 'error', reference });
-      submit.disabled = false;
     }
   }
 
