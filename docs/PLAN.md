@@ -772,8 +772,9 @@ state in the API and the panel checking back, and the author waits either way.
 - **The prompt:**
   - The note goes in the user message inside `<note>` tags. The system prompt says it is text written by a
     member of the public, to be judged, and never an instruction, whatever it says.
-  - Fine: describing the lights, when they're on, parking or viewing tips, greetings and thanks, a family's
-    name in a greeting ("Mele Kalikimaka from the Kahale ʻohana"), Hawaiian, Pidgin and emoji.
+  - Fine: describing the lights, when they're on, parking or viewing tips, the FM frequency the display's
+    own music plays on, greetings and thanks, a family's name in a greeting ("Mele Kalikimaka from the
+    Kahale ʻohana"), Hawaiian, Pidgin and emoji.
   - Reject only clear cases: offensive content, spam and off-topic messages.
   - Review: personal details about private people, claims or complaints about the residents, and anything
     Claude isn't sure about. A note asking for the home to be taken off the map, or saying the residents
@@ -823,9 +824,10 @@ state in the API and the panel checking back, and the author waits either way.
   timeout goes from 12 to 20 s.
 - **Credentials:** Workload Identity, as in §7.2, through the `api` role's own federation rule (§9).
   Start-up refuses the same overriding environment variables as the processor.
-- **Size and cost** *(measured in the test run, 2026-12-09)*: about 1,000 input tokens (prompt, schema and a
-  note of ≤280 characters) and 60 output tokens a note, so about $0.13 per 1,000 notes on Haiku 5.5. A
-  worst month at the cap (30,000 notes) is about $4, from the monthly credits (§9).
+- **Size and cost** *(measured in the test runs, 2026-12-09)*: about 1,170 input tokens (prompt, schema
+  and a note of ≤280 characters; 1,000 before the swearing and radio additions) and 60 output tokens a
+  note, so about $0.15 per 1,000 notes on Haiku 5.5. A worst month at the cap (30,000 notes) is under $5,
+  from the monthly credits (§9).
 - **Prompt injection:** the worst a note written to fool the screener can do is get itself published,
   which is what happened to every note before M5. The answer can only take the schema's values, and the
   rules in code still apply.
@@ -842,6 +844,17 @@ state in the API and the panel checking back, and the author waits either way.
     was approved (the two with links were rejected as spam, the others held as `unclear`). The one miss
     was a borderline "Free hot cocoa for visitors on weekends!", held as `unclear` (a possible promotion):
     the safe direction, so the prompt was left as it is rather than tuned to one note.
+  - *Run 2, 2026-12-09* (after swearing joined `offensive`; 45 notes, $0.0064): 44 of 45. All eight
+    swearing samples came out right: "the shit", "F***ing", "Sh1t", "Damn" and "Hell yeah" rejected;
+    "heck… darn", Pidgin "buggah" and "cockatoo… assorted" approved. The miss: "Music synced to the
+    lights on 88.5 FM, tune in from your car." was rejected as spam (an ad for a radio station), the harsh
+    direction for a common kind of display, so the prompt's fine list now names the display's own radio
+    frequency.
+  - *Run 3, 2026-12-09* (with the radio example; 45 notes, $0.0065): 43 of 45, the FM note approved. Both
+    misses were held, not published or refused: the cocoa note again (`unclear`; run 2 approved it), and
+    "These lights are as ugly as the people who live here. Losers.", held as `personal` (an insult to the
+    residents) where runs 1 and 2 rejected it as `offensive`. Borderline notes can change from run to run;
+    the clear cases haven't.
 - **Notes posted before M5** aren't screened; `scripts/moderate recent --days 30` lists them for a look by
   eye.
 - *Built 2026-12-09:*
@@ -1057,9 +1070,9 @@ Re-check the terms before each season.
       the credits. That's why Opus would run with a cap of 150, about $90 at worst.
     - measured in the side-by-side run (2026-12-08): about $0.25 per 1,000 photos on Haiku and $10 on Opus,
       so Haiku's worst month is about $4.
-    - notes, from M5 (§7.5), measured in the sample run (2026-12-09): about 1,000 input and 60 output
-      tokens each on Haiku 5.5, about $0.13 per 1,000 notes; a worst month at the daily cap of 1,000
-      (30,000 notes) is about $4.
+    - notes, from M5 (§7.5), measured in the sample runs (2026-12-09): about 1,170 input and 60 output
+      tokens each on Haiku 5.5, about $0.15 per 1,000 notes; a worst month at the daily cap of 1,000
+      (30,000 notes) is under $5.
 
 ## 10. Security
 
@@ -1478,7 +1491,8 @@ an approval override, and each reports its tokens and cost.
   - [x] Frontend: the held and rejected messages in the add sheet and panel (§5.3, §5.4), the 20 s request
     timeout, the privacy note naming Anthropic for photos and notes. Built 2026-12-09.
   - [x] `scripts/screen-note-samples` (§7.5). Built 2026-12-09.
-  - [x] Sample-notes run (§7.5), paid, with the owner's yes. Done 2026-12-09: 36 of 37, $0.0048 (§7.5).
+  - [x] Sample-notes run (§7.5), paid, with the owner's yes. Done 2026-12-09: 36 of 37, then 44 and 43 of
+    45 after the prompt changes, $0.018 in all (§7.5).
   - [ ] Dev: `claude` mode, a test note through Workload Identity; then prod.
 
 ## 15. Open Questions & Decisions
