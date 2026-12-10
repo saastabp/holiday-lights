@@ -601,7 +601,9 @@ Resources:
       Runtime: python3.13
       Architectures: [arm64]
       Handler: holiday_lights.handlers.api.handler
-      MemorySize: 256
+      # CPU comes with memory: at 256 MB, loading the Claude SDK for a note's first call used up the whole
+      # timeout (PLAN 7.1, 7.5). Most requests take well under 100 ms, so the cost stays small.
+      MemorySize: 1024
       # Room for a 5 s Claude call on a note after a slow Google lookup and the token exchange (PLAN 7.1).
       Timeout: 15
       ReservedConcurrentExecutions: !If [HasReservedConcurrency, !Ref ApiReservedConcurrency, !Ref AWS::NoValue]

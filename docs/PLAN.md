@@ -414,10 +414,15 @@ All three share:
 ### 7.1 `api`
 
 - **Trigger:** the HTTP API routes in §6.
-- **Size:** 256 MB, 10 s timeout, reserved concurrency 20 (caps the cost of a flood), set by
-  `apiReservedConcurrency` in the params file.
+- **Size:** 1,024 MB (256 MB until M5), 15 s timeout, reserved concurrency 20 (caps the cost of a flood),
+  set by `apiReservedConcurrency` in the params file.
   - *Decided 2026-12-09 (M5):* the timeout goes to 15 s, so a 5 s Claude call for a note still fits after
     a slow Google lookup (two 3 s attempts) and the token exchange (§7.5).
+  - *Decided 2026-12-09 (M5), after dev's first note in `claude` mode timed out:* the memory goes from 256
+    to 1,024 MB, as for the photo processor, since Lambda gives CPU in proportion to memory. At 256 MB
+    (about a seventh of a CPU) loading the Claude SDK on a container's first note, compiled from source,
+    used up the whole 15 s and nothing was logged. `scripts/package` now ships bytecode too (§9), which
+    speeds every cold start. At this traffic the extra memory costs cents a month.
   - *Status 2026-12-08:* the account's Lambda concurrency limit was raised from 10 to 1,000 through Service
     Quotas (code `L-B99A9384`); Lambda always keeps 10 unreserved, so nothing could be reserved before.
     Both stages now reserve 20 for `api`, 3 for the photo-processor (§7.2) and 1 for geocode-refresh
@@ -801,7 +806,9 @@ state in the API and the panel checking back, and the author waits either way.
 - **Time:** the Claude client has a 5 s timeout and no retries, so a slow answer holds the note instead of
   keeping the author waiting. Measured 2026-12-09 from the owner's machine: mean 1.0 s, slowest 3.0 s over
   37 notes, so the timeout has room. The SDK is imported when a container screens its first note, so map
-  reads don't pay for it at cold start. The Lambda timeout is 15 s (§7.1), and the browser's request
+  reads don't pay for it at cold start; that note logs `note_screening.sdk_loaded` (`load_ms`) and
+  `note_screening.client_built` (`build_ms`) before its call, so a slow start shows in the log even if the
+  request times out. The Lambda timeout is 15 s and its memory 1,024 MB (§7.1), and the browser's request
   timeout goes from 12 to 20 s.
 - **Credentials:** Workload Identity, as in §7.2, through the `api` role's own federation rule (§9).
   Start-up refuses the same overriding environment variables as the processor.
@@ -1000,7 +1007,9 @@ Re-check the terms before each season.
 - **Scripts** (bash, `set -euo pipefail`, safe to re-run; same shape as `ghl/portal/scripts`):
   - `scripts/package <stage>`: build the code zip (and, from M3, the Pillow layer), upload it to the
     artifacts bucket under a per-stage key (`code/<stage>/…`, so one stage's deploys never expire the
-    other's rollback version), print the key and version.
+    other's rollback version), print the key and version. From M5 it ships bytecode, compiled with
+    `backend/.venv`'s Python (refused unless it is the runtime's 3.13) as unchecked-hash `.pyc` files:
+    Lambda's code folder is read-only, so without them every cold start compiles each module from source.
   - `scripts/deploy-infra <stage> <key> <version>`: `aws cloudformation deploy` with the params file and
     package keys. Refuses to run until `alertEmail` is set in the params file. The template is over the
     51,200-byte limit for an inline template, so the CLI uploads it to the artifacts bucket under

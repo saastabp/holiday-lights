@@ -87,6 +87,21 @@ def test_the_client_is_built_on_the_first_note_with_a_short_timeout_and_no_retri
     assert (CLIENT_TIMEOUT_SECONDS, CLIENT_MAX_RETRIES) == (5.0, 0)
 
 
+def test_the_first_note_logs_the_sdk_load_and_client_build_once(caplog):
+    caplog.set_level(logging.INFO)
+    note_screener, _, _ = screener(message(answer()))
+    note_screener.screen(NOTE)
+    note_screener.screen(NOTE)
+    events = [record.getMessage().split(" ")[0] for record in caplog.records]
+    # Both come before the first call, so a request that then times out still shows how far it got.
+    assert events == [
+        "note_screening.sdk_loaded",
+        "note_screening.client_built",
+        "note_screening.call",
+        "note_screening.call",
+    ]
+
+
 @pytest.mark.parametrize(
     ("decision", "category", "notify"),
     [

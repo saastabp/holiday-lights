@@ -80,6 +80,17 @@ echo "==> Building the Pillow layer ..."
 install_for_lambda "$LAYER_BUILD/python" "$LAYER_REQUIREMENTS"
 
 find "$BUILD" "$LAYER_BUILD" -type d -name __pycache__ -prune -exec rm -rf {} +
+# Ship bytecode. Lambda's code folder is read-only, so Python can't cache it there: without it, every cold
+# start compiles each module from source, which on the api's share of a CPU used up a note's whole 15 s
+# once the Claude SDK loaded (PLAN 7.5). It must come from the runtime's Python version; unchecked-hash so
+# it is used whatever file times the zip gives the sources.
+echo "==> Compiling bytecode ..."
+COMPILER="backend/.venv/bin/python"
+COMPILER_VERSION="$("$COMPILER" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+if [ "$COMPILER_VERSION" != "$PYTHON_VERSION" ]; then
+  die "backend/.venv runs Python ${COMPILER_VERSION}, but the Lambda runtime is ${PYTHON_VERSION}"
+fi
+"$COMPILER" -m compileall -q -j 0 --invalidation-mode unchecked-hash "$BUILD" "$LAYER_BUILD"
 UNZIPPED_BYTES=$(du -sb "$BUILD" "$LAYER_BUILD" | awk '{ total += $1 } END { print total }')
 echo "    code + layer unzipped: $((UNZIPPED_BYTES / 1048576)) MB of Lambda's $((LAMBDA_UNZIPPED_LIMIT_BYTES / 1048576)) MB"
 if [ "$UNZIPPED_BYTES" -ge "$LAMBDA_UNZIPPED_LIMIT_BYTES" ]; then

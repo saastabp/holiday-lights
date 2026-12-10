@@ -317,9 +317,16 @@ class ClaudeNoteScreener:
         NoteScreeningResult
             Claude's decision after the rules in code, or ``review`` on the ``refused`` or ``failed`` basis.
         """
-        # Imported here: it loads the SDK (see the module docstring).
+        # Imported here: it loads the SDK (see the module docstring). On a container's first note, the load
+        # and the client build are logged as they finish, so a slow start shows in the log even if the
+        # request then times out (PLAN 7.5).
+        first = self._client is None
+        load_started = time.perf_counter()
         from holiday_lights.claude_answers import CALL_ERRORS
 
+        if first:
+            load_ms = elapsed_ms(load_started)
+            logger.info("%s.sdk_loaded model=%s load_ms=%d", LOG_PREFIX, self._model, load_ms)
         output: OutputConfigParam = {
             "effort": "low",
             "format": {"type": "json_schema", "schema": ANSWER_SCHEMA},
@@ -330,6 +337,8 @@ class ClaudeNoteScreener:
                 self._client = self._make_client(
                     timeout_seconds=CLIENT_TIMEOUT_SECONDS, max_retries=CLIENT_MAX_RETRIES
                 )
+                build_ms = elapsed_ms(started)
+                logger.info("%s.client_built model=%s build_ms=%d", LOG_PREFIX, self._model, build_ms)
             response = self._client.messages.create(
                 model=self._model,
                 max_tokens=MAX_TOKENS,
