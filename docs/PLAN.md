@@ -139,7 +139,8 @@ Main choices:
 - API Gateway **HTTP API**, not REST API. It is cheaper and simpler, and nothing here needs REST API
   features (usage plans, API keys, request models, attaching WAF directly; WAF, if ever needed, attaches to
   CloudFront).
-- Lambda on Python 3.13, arm64: one code package with three handlers.
+- Lambda on Python 3.13, arm64: one code package with four handlers (`api`, `photo-processor`,
+  `geocode-refresh`, `dashboard-widget`).
 - DynamoDB single table, on-demand; S3 for photos.
 - Two stages: `dev` on its default CloudFront domain, `prod` on the apex and `www`.
 
@@ -342,6 +343,9 @@ frontend/
     report.js          report dialog
     info-panel.js      intro, donate, credit, season picker
     photos.js          resize, re-encode, upload with progress and retry (M3)
+    polling.js         when the panel checks again for the visitor's photos to be approved, and when it stops
+    busy.js            a button's busy state during its request: turning wreath, label, slow-wait hint (M5)
+    format.js          short labels and messages shared by the card, the panel and the add sheet
     season.js  text.js  links.js  geo.js  image-size.js
                        pure rules: season year, text cleanup, URLs, bounds, photo resize maths
     dom.js             element builder; textContent only
