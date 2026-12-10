@@ -1,6 +1,7 @@
 // Card and panel for a selected display (PLAN §5.4). The card appears instantly from the list data; the
 // panel loads the notes and photos from the API and the address live from Google (addresses are never
-// stored). The visitor's own uploads show in the panel, marked "Checking…", until they are approved.
+// stored). The visitor's own uploads show in the panel, marked "Checking…", until they are approved. A
+// photo opens larger in the viewer (photo-viewer.js).
 
 import { api, describeError, isNoteRejected } from './api.js';
 import { showBusy } from './busy.js';
@@ -49,6 +50,8 @@ function uploadSignature(upload, overdue) {
 }
 /** @typedef {import('./photos.js').PhotoUploads} PhotoUploads */
 /** @typedef {import('./photos.js').PhotoUpload} PhotoUpload */
+/** @typedef {import('./photo-viewer.js').PhotoViewer} PhotoViewer */
+/** @typedef {import('./photo-viewer.js').ViewerPhoto} ViewerPhoto */
 /** @typedef {import('./report.js').ReportTarget} ReportTarget */
 
 /**
@@ -61,6 +64,7 @@ function uploadSignature(upload, overdue) {
  * @property {(display: DisplaySummary) => void} onChanged Called after a note is added.
  * @property {PhotoUploads} uploads The visitor's uploads on this page.
  * @property {(path: string) => string | null} photoUrl Resolves a photo path from the API.
+ * @property {PhotoViewer} viewer Shows a photo larger.
  */
 
 /**
@@ -264,18 +268,33 @@ export class DisplayDetailsView {
   }
 
   /**
-   * Approved photos, side by side to swipe through, each with its caption as alt text.
+   * Approved photos, side by side to swipe through, each with its caption as alt text. Each is a button
+   * that opens the viewer at that photo, with the others a step away.
    * @param {string} placeId
    * @param {Photo[]} photos
    * @returns {HTMLElement}
    */
   gallery(placeId, photos) {
     const items = [];
+    /** @type {ViewerPhoto[]} */
+    const shown = [];
     for (const photo of photos) {
       const src = this.options.photoUrl(photo.url);
       if (!src) {
         continue;
       }
+      const alt = photo.caption ?? PHOTO_ALT;
+      const index = shown.length;
+      shown.push({ src, alt, caption: photo.caption ?? null });
+      const open = el(
+        'button',
+        {
+          className: 'photo__open',
+          attrs: { type: 'button', 'aria-label': `View larger: ${alt}`, 'aria-haspopup': 'dialog' },
+        },
+        [el('img', { attrs: { src, alt, loading: 'lazy' } })],
+      );
+      open.addEventListener('click', () => this.options.viewer.open(shown, index, open));
       const report = el('button', {
         className: 'link-button link-button--small',
         text: 'Report',
@@ -286,10 +305,7 @@ export class DisplayDetailsView {
       const caption = photo.caption ? [photo.caption, ' · ', report] : [report];
       items.push(
         el('li', { className: 'photo' }, [
-          el('figure', {}, [
-            el('img', { attrs: { src, alt: photo.caption ?? PHOTO_ALT, loading: 'lazy' } }),
-            el('figcaption', { className: 'photo__caption' }, caption),
-          ]),
+          el('figure', {}, [open, el('figcaption', { className: 'photo__caption' }, caption)]),
         ]),
       );
     }
@@ -594,8 +610,9 @@ export class DisplayDetailsView {
     }
   }
 
-  /** Hide the card and panel. */
+  /** Hide the card and panel, and the viewer if one of the panel's photos is open in it. */
   hide() {
+    this.options.viewer.close();
     this.requestToken += 1;
     this.current = null;
     this.uploadList = null;

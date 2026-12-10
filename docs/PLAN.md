@@ -242,6 +242,12 @@ submission), then Submit → `POST /api/displays`, followed by the photo uploads
   (`js/busy.js`, announced through a `role="status"` line). *Added 2026-12-09:* a note's first screening on
   a fresh container takes about 7 s (§7.5), and a greyed-out button alone looked broken. With reduced
   motion the wreath doesn't turn; the label still says what is happening.
+- Photos are chosen with an "Add photos" button, one or more at a time. Each choice adds to a list above the
+  button, with a preview and a **Remove** button for each, so photos taken one by one with the camera are
+  all kept. *Fixed 2026-12-09:* the owner's first field test found that the browser's own file control keeps
+  only its latest choice. Past 3 the first that fit are kept and the hint says the rest weren't added; with
+  3 listed the button is disabled. The same photo chosen twice is listed once (same name, size and time;
+  `js/photo-picks.js`). "Add to map" hands the list on, and the photos upload one after another (§5.5).
 
 - If the place is already on the map this season, the note is added to it and the user is told ("Already on
   the map — your note was added").
@@ -273,6 +279,13 @@ depend on them.
     the toast says "Mahalo! Your note will appear after a quick check."; a rejected one stays in the box
     with a message under it, so it can be edited (§7.5). While it is checked, "Add note" shows the same
     turning wreath, "Checking…" and the 3 s hint as the add sheet (§5.3).
+  - Photo viewer (*added 2026-12-09*, from the owner's field test): tapping or clicking a photo in the panel
+    opens it whole, as large as the screen allows, on a dark background, with its caption and "2 of 5". The
+    previous and next buttons, the arrow keys and a sideways swipe move between the display's photos,
+    wrapping round at the ends; Escape, the close button, a click outside the photo or a phone's back
+    gesture closes it, and the focus goes back to the photo. It shows the full-size file the panel already
+    loads (≤1600 px, §7.2), so it adds no download. The card's thumbnail still opens the panel, and
+    **Report** stays under each photo in the panel (`js/photo-viewer.js`).
 - **Summary:** the caption of the display's first approved photo, or, without one, the start of the first
   note (§7.2).
 - **Panel contents:** the address, fetched live from Google (`Place.fetchFields(['formattedAddress'])`) and
@@ -343,6 +356,8 @@ frontend/
     report.js          report dialog
     info-panel.js      intro, donate, credit, season picker
     photos.js          resize, re-encode, upload with progress and retry (M3)
+    photo-viewer.js    a display's photos one at a time, whole, with their captions (§5.4)
+    photo-picks.js     which chosen photos the add sheet keeps: up to the limit, no repeats (§5.3)
     polling.js         when the panel checks again for the visitor's photos to be approved, and when it stops
     busy.js            a button's busy state during its request: turning wreath, label, slow-wait hint (M5)
     format.js          short labels and messages shared by the card, the panel and the add sheet
@@ -1395,8 +1410,8 @@ an approval override, and each reports its tokens and cost.
 
 **Manual checks** on iPhone Safari and Android Chrome:
 
-- map, suggestions, the location permission prompt, the add flow, a photo from the camera, the card and
-  panel;
+- map, suggestions, the location permission prompt, the add flow, several photos taken one at a time with
+  the camera, the card and panel, and the photo viewer (tap, swipe, close);
 - Lighthouse mobile, aiming for 90+ on performance and accessibility. Run it at pagespeed.web.dev on the
   deployed site, two or three times, since scores move a few points between runs. A DevTools run on a local
   machine goes through that machine's network and can score far lower (54 against PageSpeed's 88 on
@@ -1509,6 +1524,12 @@ an approval override, and each reports its tokens and cost.
     note, the first in a fresh container, was approved in 7.0 s (5.2 s loading the SDK); later notes took
     about 1 s, one refused as offensive with the new message and one approved; the display's photo was
     screened and published in 2.2 s by the rebuilt processor.
+- **Field-test fixes** (2026-12-09, from the owner adding real displays; branch `photo-picks-and-viewer`):
+  - [x] The add sheet keeps every photo chosen, one at a time or several at once, up to 3 (§5.3).
+  - [x] A photo in the panel opens larger in the photo viewer (§5.4).
+  - Built 2026-12-09 and checked in headless Chrome against a local harness (the real modules and CSS,
+    no API): the list, the limit, Remove, focus, the viewer's keys, wrap, swipe and close. Not yet deployed.
+  - [ ] Dev, then prod: deployed, and checked on a phone and a desktop (§13 manual checks).
 
 ## 15. Open Questions & Decisions
 

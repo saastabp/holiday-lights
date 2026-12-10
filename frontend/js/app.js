@@ -1,5 +1,5 @@
 // Startup and wiring only: read the URL, load Google Maps, draw the season's displays, keep them fresh,
-// and connect the card/panel, the add sheet, the info panel and the report dialog.
+// and connect the card/panel, the add sheet, the info panel, the report dialog and the photo viewer.
 
 import { AddFlow } from './add-display.js';
 import { api, describeError } from './api.js';
@@ -11,6 +11,7 @@ import { mediaUrl, pageUrlFor } from './links.js';
 import { log } from './log.js';
 import { importLibraries, loadMaps, loadPlaces } from './maps-loader.js';
 import { MapView } from './map-view.js';
+import { PhotoViewer } from './photo-viewer.js';
 import { PhotoUploads } from './photos.js';
 import { ReportDialog } from './report.js';
 import { seasonFor, seasonLabel } from './season.js';
@@ -81,6 +82,7 @@ async function main() {
     onChanged: (display) => mapView.upsert(display, { pending: true }),
     uploads,
     photoUrl: (path) => mediaUrl(path, config.apiBase, window.location.href),
+    viewer: new PhotoViewer(),
   });
   const mapView = new MapView(byId('map', HTMLElement), libs, settings, config.mapId, (display) => select(display));
 

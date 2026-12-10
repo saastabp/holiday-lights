@@ -428,15 +428,19 @@ a {
   margin: 1rem 0;
 }
 
-/* Approved photos side by side; swipe (or scroll) through them. */
+/* Approved photos side by side; swipe (or scroll) through them. A scrolling box clips what spills out of it,
+   so padding, given back by the margin, leaves room for a photo's focus ring (its 7px band). */
 .photos {
+  --ring-room: 10px;
+
   display: flex;
   gap: 0.75rem;
-  margin: 0;
-  padding: 0 0 0.5rem;
+  margin: calc(-1 * var(--ring-room));
+  padding: var(--ring-room) var(--ring-room) calc(0.5rem + var(--ring-room));
   overflow-x: auto;
   list-style: none;
   scroll-snap-type: x mandatory;
+  scroll-padding-inline: var(--ring-room);
 }
 
 .photo {
@@ -446,6 +450,17 @@ a {
 
 .photo figure {
   margin: 0;
+}
+
+/* The photo is a button that opens it in the viewer. */
+.photo__open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  cursor: zoom-in;
 }
 
 .photo img {
@@ -513,6 +528,36 @@ a {
   margin-top: 0.75rem;
 }
 
+/* The add sheet's chosen photos, before they are sent. */
+.picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.pick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.pick__preview {
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+  background: var(--color-line);
+  object-fit: cover;
+}
+
+/* Tall enough to tap without hitting the photo beside it. */
+.pick .link-button {
+  min-height: 44px;
+  padding: 0 0.5rem;
+}
+
 input[type='file'] {
   max-width: 100%;
   color: var(--color-brand);
@@ -555,7 +600,8 @@ input[type='file'] {
 /* ---------------------------------------------------------------- forms */
 
 label,
-legend {
+legend,
+.field-label {
   display: block;
   margin: 0.75rem 0 0.3rem;
   color: var(--color-brand);
@@ -746,6 +792,90 @@ fieldset {
   color: var(--color-text);
   font-size: 0.85rem;
   text-decoration: none;
+}
+
+/* ---------------------------------------------------------------- photo viewer */
+
+/* The whole screen, dark, so the photo is as large as it can be and stands out. */
+.viewer {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--color-viewer);
+  color: var(--color-white);
+}
+
+.viewer::backdrop {
+  background: var(--color-viewer);
+}
+
+/* Room at the top for the close button; the photo shrinks to fit what's left with its caption. */
+.viewer__figure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  margin: 0;
+  padding: calc(3.5rem + env(safe-area-inset-top)) 0.5rem calc(1rem + env(safe-area-inset-bottom));
+}
+
+.viewer__image {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 9rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.viewer__caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 0.75rem;
+  max-width: 60ch;
+  margin-top: 0.6rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.viewer__count {
+  color: var(--color-surface);
+  font-size: 0.9rem;
+}
+
+.viewer__close {
+  position: absolute;
+  top: calc(0.5rem + env(safe-area-inset-top));
+  right: 0.5rem;
+  color: var(--color-white);
+}
+
+/* Over the photo's edges on a phone, so they need their own dark ground and a white ring to show. */
+.viewer__step {
+  position: absolute;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  border: 2px solid var(--color-white);
+  border-radius: 50%;
+  background: var(--color-backdrop);
+  color: var(--color-white);
+  font: 700 1.8rem/1 var(--font-body);
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.viewer__step--prev {
+  left: 0.5rem;
+}
+
+.viewer__step--next {
+  right: 0.5rem;
 }
 
 /* ---------------------------------------------------------------- toasts */

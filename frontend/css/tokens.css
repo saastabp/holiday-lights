@@ -38,6 +38,7 @@
   --color-error: #a83232;
   --color-line: rgb(27 67 50 / 18%);
   --color-backdrop: rgb(6 20 12 / 62%);
+  --color-viewer: rgb(6 20 12 / 95%);             /* behind a photo in the viewer: night, so the photo stands out */
   --color-glow: rgb(217 160 44 / 70%);            /* gold glow around each tree */
   --color-glow-selected: color-mix(in srgb, var(--color-surface) 90%, transparent);  /* mint glow around the selected tree */
 

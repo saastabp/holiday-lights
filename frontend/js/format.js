@@ -29,6 +29,22 @@ export function photosLabel(count) {
 }
 
 /**
+ * The hint under the add sheet's photos: how many are chosen against the limit, or that the last choice
+ * had more than would fit (PLAN 5.3).
+ * @param {number} count Photos in the list.
+ * @param {number} max The most one submission takes.
+ * @param {boolean} overLimit Whether the limit left some of the last choice out.
+ * @returns {{text: string, isError: boolean}}
+ */
+export function picksHint(count, max, overLimit) {
+  if (overLimit) {
+    return { text: `Up to ${max} photos at a time, so the rest weren't added.`, isError: true };
+  }
+  const chosen = count === 0 ? `Up to ${max}.` : `${count} of ${max} chosen.`;
+  return { text: `${chosen} They appear after a quick check.`, isError: false };
+}
+
+/**
  * "12 m away"; under a metre reads as "here".
  * @param {number} meters
  * @returns {string}

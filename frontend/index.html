@@ -28,6 +28,8 @@
   <link rel="modulepreload" href="/js/log.js">
   <link rel="modulepreload" href="/js/map-view.js">
   <link rel="modulepreload" href="/js/maps-loader.js">
+  <link rel="modulepreload" href="/js/photo-picks.js">
+  <link rel="modulepreload" href="/js/photo-viewer.js">
   <link rel="modulepreload" href="/js/photos.js">
   <link rel="modulepreload" href="/js/polling.js">
   <link rel="modulepreload" href="/js/report.js">
@@ -101,8 +103,14 @@
             aria-describedby="add-note-error"></textarea>
           <div class="note-form__row"><span id="add-counter" class="counter" aria-live="polite"></span></div>
           <p id="add-note-error" class="error" role="alert" hidden></p>
-          <label for="add-photos">Photos (optional)</label>
-          <input id="add-photos" type="file" accept="image/*" multiple aria-describedby="add-photos-hint">
+          <!-- Not a <label>: labelling the button would replace its own name. The input is hidden, as the
+               browser's own control forgets its last choice; add-display.js keeps the list. -->
+          <p class="field-label" id="add-photos-label">Photos (optional)</p>
+          <ul id="add-photo-list" class="picks" aria-labelledby="add-photos-label" hidden></ul>
+          <button type="button" class="button" id="add-photos-button"
+            aria-describedby="add-photos-label add-photos-hint">Add photos</button>
+          <input id="add-photos" class="visually-hidden" type="file" accept="image/*" multiple tabindex="-1"
+            aria-hidden="true">
           <p id="add-photos-hint" class="counter" aria-live="polite"></p>
           <div class="row">
             <button type="button" class="button" id="confirm-back">Back</button>
@@ -180,6 +188,21 @@
         <button type="submit" class="button button--primary" id="report-submit">Send report</button>
       </footer>
     </form>
+  </dialog>
+
+  <!-- A display's photos, one at a time and whole (photo-viewer.js). -->
+  <dialog id="photo-viewer" class="viewer" aria-label="Photos">
+    <button type="button" class="icon-button viewer__close" id="viewer-close" aria-label="Close">×</button>
+    <figure class="viewer__figure" id="viewer-figure">
+      <img id="viewer-image" class="viewer__image" alt="">
+      <figcaption class="viewer__caption">
+        <span id="viewer-caption"></span>
+        <span id="viewer-count" class="viewer__count"></span>
+      </figcaption>
+    </figure>
+    <button type="button" class="viewer__step viewer__step--prev" id="viewer-prev"
+      aria-label="Previous photo">‹</button>
+    <button type="button" class="viewer__step viewer__step--next" id="viewer-next" aria-label="Next photo">›</button>
   </dialog>
 
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>

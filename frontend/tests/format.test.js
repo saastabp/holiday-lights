@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { addedMessage, busyText, distanceLabel, notesLabel } from '../js/format.js';
+import { addedMessage, busyText, distanceLabel, notesLabel, picksHint } from '../js/format.js';
 
 test('notes label counts in words', () => {
   assert.equal(notesLabel(0), 'No notes yet');
@@ -32,6 +32,18 @@ test('a busy button says a note is being checked, and a plain add is being added
     slowHint: 'Still checking your note — this can take a few seconds.',
   });
   assert.deepEqual(busyText(false), { label: 'Adding…', slowHint: 'Still adding — this can take a few seconds.' });
+});
+
+test('the photo hint counts the chosen photos, and says when the limit left some out', () => {
+  assert.deepEqual(picksHint(0, 3, false), { text: 'Up to 3. They appear after a quick check.', isError: false });
+  assert.deepEqual(picksHint(2, 3, false), {
+    text: '2 of 3 chosen. They appear after a quick check.',
+    isError: false,
+  });
+  assert.deepEqual(picksHint(3, 3, true), {
+    text: "Up to 3 photos at a time, so the rest weren't added.",
+    isError: true,
+  });
 });
 
 test('distance label rounds to whole metres', () => {

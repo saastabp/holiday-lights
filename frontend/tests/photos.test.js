@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { photosLabel } from '../js/format.js';
 import { fitWithin } from '../js/image-size.js';
 import { mediaUrl } from '../js/links.js';
+import { addPicks } from '../js/photo-picks.js';
 import { isOverdue, shouldPoll } from '../js/polling.js';
 
 const MAX_EDGE = 2048;
@@ -76,6 +77,41 @@ test('a check outlasting the polling window is overdue, and only then', () => {
   // Only uploads being checked can be overdue.
   assert.equal(isOverdue(sent('failed', windowMs * 2), now, windowMs), false);
   assert.equal(isOverdue({ status: 'uploading', sentAt: null }, now, windowMs), false);
+});
+
+/**
+ * A chosen file as the pick rule sees it. A phone's camera names every shot the same, so only the size
+ * and time tell them apart.
+ * @param {number} size
+ * @param {number} lastModified
+ * @returns {{name: string, size: number, lastModified: number}}
+ */
+function shot(size, lastModified) {
+  return { name: 'image.jpg', size, lastModified };
+}
+
+test('each choice adds to the photo list, in order, up to the limit', () => {
+  const [first, second, third, fourth] = [shot(100, 1), shot(200, 2), shot(300, 3), shot(400, 4)];
+  // One at a time, as with a phone's camera: nothing chosen earlier is lost.
+  const once = addPicks([], [first], 3);
+  const twice = addPicks(once.picks, [second], 3);
+  assert.deepEqual(twice, { picks: [first, second], overLimit: 0 });
+  // Past the limit, the first that fit are kept and the rest counted.
+  const full = addPicks(twice.picks, [third, fourth], 3);
+  assert.deepEqual(full, { picks: [first, second, third], overLimit: 1 });
+  // A full list takes nothing more.
+  assert.deepEqual(addPicks(full.picks, [shot(500, 5)], 3), { picks: full.picks, overLimit: 1 });
+});
+
+test('a photo already in the list is not added again', () => {
+  const first = shot(100, 1);
+  const again = { ...first };
+  assert.deepEqual(addPicks([first], [again], 3), { picks: [first], overLimit: 0 });
+  // A repeat is skipped, not counted against the limit, even when the list is full.
+  const full = [first, shot(200, 2), shot(300, 3)];
+  assert.deepEqual(addPicks(full, [again], 3), { picks: full, overLimit: 0 });
+  // The same name alone isn't a repeat.
+  assert.equal(addPicks([first], [shot(100, 2)], 3).picks.length, 2);
 });
 
 test('photo count label is empty for none', () => {

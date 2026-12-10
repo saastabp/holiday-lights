@@ -1,13 +1,15 @@
 // The "Add lights" sheet (PLAN §5.3): type an address with suggestions, or use the current location; pick
 // from "Did you mean…?" when the match is loose; confirm with a preview pin; add an optional note and
-// photos. The photos are uploaded after the display is saved, with their progress in its panel.
+// photos, chosen one or more at a time into a list. The photos are uploaded after the display is saved,
+// with their progress in its panel.
 
 import { api, describeError, isNoteRejected } from './api.js';
 import { showBusy } from './busy.js';
 import { byId, el } from './dom.js';
-import { addedMessage, busyText, distanceLabel, notesLabel } from './format.js';
+import { addedMessage, busyText, distanceLabel, notesLabel, picksHint } from './format.js';
 import { contains } from './geo.js';
 import { log } from './log.js';
+import { addPicks } from './photo-picks.js';
 import { charsLeft, normalizeText } from './text.js';
 import { toast } from './toast.js';
 
@@ -47,6 +49,8 @@ export class AddFlow {
     this.noteError = byId('add-note-error', HTMLElement);
     this.counter = byId('add-counter', HTMLElement);
     this.photos = byId('add-photos', HTMLInputElement);
+    this.photosButton = byId('add-photos-button', HTMLButtonElement);
+    this.pickList = byId('add-photo-list', HTMLUListElement);
     this.photosHint = byId('add-photos-hint', HTMLElement);
     this.submit = byId('confirm-submit', HTMLButtonElement);
     this.busyHint = byId('confirm-busy', HTMLElement);
@@ -62,6 +66,12 @@ export class AddFlow {
     this.suggestToken = 0;
     /** @type {HTMLElement | null} */
     this.returnFocus = null;
+    /** The photos chosen so far, in order (photo-picks.js). @type {File[]} */
+    this.picks = [];
+    /** Each listed photo's preview (an object URL), freed when it leaves the list. @type {Map<File, string>} */
+    this.previews = new Map();
+    /** Whether the limit left some of the last choice out. */
+    this.overLimit = false;
 
     this.input.maxLength = options.settings.limits.addressMaxChars;
     this.input.addEventListener('input', () => this.scheduleSuggestions());
@@ -84,7 +94,8 @@ export class AddFlow {
       this.showNoteError('');
       this.updateCounter();
     });
-    this.photos.addEventListener('change', () => this.updateCounter());
+    this.photosButton.addEventListener('click', () => this.photos.click());
+    this.photos.addEventListener('change', () => this.choosePhotos());
     byId('add-close', HTMLButtonElement).addEventListener('click', () => this.close());
     this.sheet.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
@@ -100,8 +111,7 @@ export class AddFlow {
     this.chosen = null;
     this.input.value = '';
     this.note.value = '';
-    this.photos.value = '';
-    this.updateCounter();
+    this.clearPicks();
     this.hideSuggestions();
     // The first suggestions start a session. Load Places now, so it's ready by the time they've typed enough.
     this.sessionToken = null;
@@ -114,6 +124,8 @@ export class AddFlow {
   close() {
     clearTimeout(this.suggestTimer);
     this.options.mapView.clearPreview();
+    // Frees the previews; a save has already handed the files on.
+    this.clearPicks();
     this.sheet.close();
     this.returnFocus?.focus();
   }
@@ -384,18 +396,85 @@ export class AddFlow {
     this.nearby.hidden = displays.length === 0;
   }
 
-  /** The note's characters left, and the photo count against the per-request limit. */
+  /**
+   * Add the photos just chosen to the list. The input forgets them, so choosing again starts afresh and
+   * a photo removed from the list can be chosen again.
+   */
+  choosePhotos() {
+    const chosen = Array.from(this.photos.files ?? []);
+    this.photos.value = '';
+    if (chosen.length === 0) {
+      return;
+    }
+    const { picks, overLimit } = addPicks(this.picks, chosen, this.options.settings.limits.photosPerRequest);
+    this.picks = picks;
+    this.overLimit = overLimit > 0;
+    const hadFocus = document.activeElement === this.photosButton;
+    this.renderPicks();
+    // A full list disables "Add photos"; keep a keyboard user's focus, on the next step.
+    if (hadFocus && this.photosButton.disabled) {
+      this.submit.focus();
+    }
+  }
+
+  /** @param {File} file */
+  removePick(file) {
+    this.picks = this.picks.filter((pick) => pick !== file);
+    this.overLimit = false;
+    this.renderPicks();
+    // Its button is gone; "Add photos" is the nearest control left, and enabled now there's room.
+    this.photosButton.focus();
+  }
+
+  clearPicks() {
+    this.picks = [];
+    this.overLimit = false;
+    this.photos.value = '';
+    this.renderPicks();
+  }
+
+  /** Show the listed photos, each with a preview and a Remove button, then the hint and buttons. */
+  renderPicks() {
+    for (const [file, url] of this.previews) {
+      if (!this.picks.includes(file)) {
+        URL.revokeObjectURL(url);
+        this.previews.delete(file);
+      }
+    }
+    this.pickList.replaceChildren(
+      ...this.picks.map((file, index) => {
+        let url = this.previews.get(file);
+        if (!url) {
+          url = URL.createObjectURL(file);
+          this.previews.set(file, url);
+        }
+        const remove = el('button', {
+          className: 'link-button',
+          text: 'Remove',
+          attrs: { type: 'button', 'aria-label': `Remove photo ${index + 1}` },
+        });
+        remove.addEventListener('click', () => this.removePick(file));
+        // Decorative: the hint counts the photos and each Remove button names its own.
+        return el('li', { className: 'pick' }, [
+          el('img', { className: 'pick__preview', attrs: { src: url, alt: '' } }),
+          remove,
+        ]);
+      }),
+    );
+    this.pickList.hidden = this.picks.length === 0;
+    this.updateCounter();
+  }
+
+  /** The note's characters left, and the photos chosen against the per-request limit. */
   updateCounter() {
     const { noteMaxChars, photosPerRequest } = this.options.settings.limits;
     const left = charsLeft(this.note.value, noteMaxChars);
     this.counter.textContent = left >= 0 ? `${left} left` : `${-left} too many`;
-    const photos = this.photos.files?.length ?? 0;
-    const tooManyPhotos = photos > photosPerRequest;
-    this.photosHint.textContent = tooManyPhotos
-      ? `Choose up to ${photosPerRequest} photos.`
-      : `Up to ${photosPerRequest}. They appear after a quick check.`;
-    this.photosHint.classList.toggle('error', tooManyPhotos);
-    this.submit.disabled = left < 0 || tooManyPhotos;
+    const hint = picksHint(this.picks.length, photosPerRequest, this.overLimit);
+    this.photosHint.textContent = hint.text;
+    this.photosHint.classList.toggle('error', hint.isError);
+    this.photosButton.disabled = this.picks.length >= photosPerRequest;
+    this.submit.disabled = left < 0;
   }
 
   async save() {
@@ -407,7 +486,7 @@ export class AddFlow {
     const idle = showBusy(this.submit, this.busyHint, busyText(note !== ''));
     try {
       const result = await api.addDisplay(this.chosen.placeId, note);
-      const photos = Array.from(this.photos.files ?? []);
+      const photos = [...this.picks];
       idle();
       this.setBusy(false);
       this.close();
