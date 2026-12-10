@@ -147,6 +147,8 @@ def test_the_prompt_rejects_off_topic_and_holds_removal_requests():
     reject_list, hold_list = SYSTEM_PROMPT.split('Hold for the owner ("review"):')
     assert 'category "off_topic"' in reject_list
     assert "taken off the map" in hold_list
+    # Swearing is refused even as praise (a family map).
+    assert "any swearing" in reject_list
 
 
 def test_reasons_are_cleaned_and_capped():

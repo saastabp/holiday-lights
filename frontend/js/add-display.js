@@ -3,8 +3,9 @@
 // photos. The photos are uploaded after the display is saved, with their progress in its panel.
 
 import { api, describeError, isNoteRejected } from './api.js';
+import { showBusy } from './busy.js';
 import { byId, el } from './dom.js';
-import { addedMessage, distanceLabel, notesLabel } from './format.js';
+import { addedMessage, busyText, distanceLabel, notesLabel } from './format.js';
 import { contains } from './geo.js';
 import { log } from './log.js';
 import { charsLeft, normalizeText } from './text.js';
@@ -48,6 +49,7 @@ export class AddFlow {
     this.photos = byId('add-photos', HTMLInputElement);
     this.photosHint = byId('add-photos-hint', HTMLElement);
     this.submit = byId('confirm-submit', HTMLButtonElement);
+    this.busyHint = byId('confirm-busy', HTMLElement);
     this.nearby = byId('confirm-nearby', HTMLElement);
     this.nearbyList = byId('nearby-list', HTMLUListElement);
     /** @type {Candidate | null} */
@@ -400,15 +402,19 @@ export class AddFlow {
     if (!this.chosen) {
       return;
     }
+    const note = normalizeText(this.note.value);
     this.setBusy(true);
+    const idle = showBusy(this.submit, this.busyHint, busyText(note !== ''));
     try {
-      const result = await api.addDisplay(this.chosen.placeId, normalizeText(this.note.value));
+      const result = await api.addDisplay(this.chosen.placeId, note);
       const photos = Array.from(this.photos.files ?? []);
+      idle();
       this.setBusy(false);
       this.close();
       this.options.onAdded(result, photos);
       toast(addedMessage(result));
     } catch (error) {
+      idle();
       this.setBusy(false);
       if (isNoteRejected(error)) {
         // Nothing was saved: the sheet stays open with the note, to be edited and sent again.

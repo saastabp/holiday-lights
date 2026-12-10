@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { addedMessage, distanceLabel, notesLabel } from '../js/format.js';
+import { addedMessage, busyText, distanceLabel, notesLabel } from '../js/format.js';
 
 test('notes label counts in words', () => {
   assert.equal(notesLabel(0), 'No notes yet');
@@ -24,6 +24,14 @@ test('the added message says when a note waits for a check', () => {
     'Already on the map — your note was added.',
   );
   assert.equal(addedMessage({ created: false, noteAdded: false, noteHeld: false }), 'Already on the map.');
+});
+
+test('a busy button says a note is being checked, and a plain add is being added', () => {
+  assert.deepEqual(busyText(true), {
+    label: 'Checking…',
+    slowHint: 'Still checking your note — this can take a few seconds.',
+  });
+  assert.deepEqual(busyText(false), { label: 'Adding…', slowHint: 'Still adding — this can take a few seconds.' });
 });
 
 test('distance label rounds to whole metres', () => {

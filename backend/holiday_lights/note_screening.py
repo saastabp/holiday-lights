@@ -52,7 +52,7 @@ class NoteCategory(StrEnum):
     """What kind of note Claude judged it to be."""
 
     FINE = "fine"
-    # Hateful, harassing, sexual, violent or threatening.
+    # Hateful, harassing, sexual, violent or threatening; and any swearing, even as praise (a family map).
     OFFENSIVE = "offensive"
     # Ads and promotions, links, phone numbers, email addresses.
     SPAM = "spam"
@@ -90,7 +90,11 @@ parking, traffic or viewing tips; greetings, thanks and holiday wishes; a family
 such as "Mele Kalikimaka from the Kahale ʻohana"; notes written in Hawaiian or Pidgin, or with emoji.
 
 Reject only clear cases ("reject"):
-- category "offensive": hateful, harassing, sexual, violent or threatening content;
+- category "offensive": hateful, harassing, sexual, violent or threatening content; and any swearing or \
+vulgar language, since the map is for families, even when it is meant as praise ("f***ing awesome") and \
+in disguised spellings (sh*t, f@ck, a$$). "Damn" and "hell" count as swearing here. "Heck", "darn" and \
+"gosh" do not, nor Pidgin words such as "buggah", nor ordinary words that happen to contain a swear word \
+(cockatoo, assorted);
 - category "spam": ads or promotions, links or web addresses, phone numbers, email addresses;
 - category "off_topic": messages that have nothing to do with the display or its lights, such as \
 questions to other visitors, politics, or chat about something else.

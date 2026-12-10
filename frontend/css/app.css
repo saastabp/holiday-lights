@@ -187,6 +187,40 @@ a {
   cursor: not-allowed;
 }
 
+/* A request under way (busy.js): a turning wreath before the label. Busy isn't unavailable, so the
+   button keeps its full colour. Reduced motion stops the turning (below); the label still says it. */
+.button--busy,
+.button--busy:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+
+.button--busy::before {
+  content: '';
+  flex: none;
+  width: 1.4em;
+  height: 1.4em;
+  margin-right: 0.5em;
+  background: var(--image-busy-wreath) center / contain no-repeat;
+  animation: wreath-turn 1.6s linear infinite;
+}
+
+@keyframes wreath-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* The hint under a busy button once it has taken a while; empty (and announced when filled) otherwise. */
+.busy-hint {
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
+}
+
+.busy-hint:empty {
+  margin: 0;
+}
+
 .icon-button {
   flex: none;
   width: 44px;

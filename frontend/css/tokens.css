@@ -46,6 +46,10 @@
   --bulb-gold: #ffd166;
   --bulb-white: #fff8e7;
   --bulb-green: #74d68a;
+  /* The wreath that turns on a button while its request is under way (PLAN 5.3, 5.4): a pine ring with
+     bulb-green leaves, gold lights and one white light, so the turning shows. An SVG in a data URI can't
+     read the variables above, so it repeats their values; change them together. */
+  --image-busy-wreath: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='8' fill='none' stroke='%232d6a4f' stroke-width='5'/%3E%3Ccircle cx='12' cy='12' r='8' fill='none' stroke='%2374d68a' stroke-width='2' stroke-dasharray='2.6 1.6'/%3E%3Cg fill='%23ffd166'%3E%3Ccircle cx='18.93' cy='8' r='1.5'/%3E%3Ccircle cx='18.93' cy='16' r='1.5'/%3E%3Ccircle cx='12' cy='20' r='1.5'/%3E%3Ccircle cx='5.07' cy='16' r='1.5'/%3E%3Ccircle cx='5.07' cy='8' r='1.5'/%3E%3C/g%3E%3Ccircle cx='12' cy='4' r='1.8' fill='%23fff8e7'/%3E%3C/svg%3E");
 
   --shadow: 0 6px 24px rgb(0 0 0 / 35%);
 

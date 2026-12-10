@@ -39,6 +39,19 @@ export function distanceLabel(meters) {
 }
 
 /**
+ * What a busy submit button says, and the hint if the wait runs long (PLAN 5.3, 5.4). With a note, most of
+ * the wait is its screening (PLAN 7.5).
+ * @param {boolean} hasNote Whether the request carries a note.
+ * @returns {{label: string, slowHint: string}}
+ */
+export function busyText(hasNote) {
+  if (hasNote) {
+    return { label: 'Checking…', slowHint: 'Still checking your note — this can take a few seconds.' };
+  }
+  return { label: 'Adding…', slowHint: 'Still adding — this can take a few seconds.' };
+}
+
+/**
  * The toast after "Add to map": what happened, and whether the note waits for a check (PLAN 5.3, 7.5).
  * @param {{created: boolean, noteAdded?: boolean, noteHeld?: boolean}} result
  * @returns {string}

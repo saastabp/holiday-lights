@@ -25,8 +25,8 @@ from holiday_lights.store import CAP_COUNTER_KEEP_DAYS, NOTE_SCREENING_CAP_PK, N
 logger = logging.getLogger(__name__)
 
 REJECTED_MESSAGE = (
-    "This note can't be posted. Notes are about the lights: no ads, links, contact details or offensive "
-    "language."
+    "This note can't be posted. Notes are about the lights: no ads, links, contact details, swearing or "
+    "offensive language."
 )
 HELD_NOTICE = "note held for review"
 CAP_NOTICE = "daily note screening cap reached"

@@ -16,6 +16,7 @@
   <!-- Every module app.js imports, fetched at once; tests/modulepreload.test.js keeps this list in step. -->
   <link rel="modulepreload" href="/js/add-display.js">
   <link rel="modulepreload" href="/js/api.js">
+  <link rel="modulepreload" href="/js/busy.js">
   <link rel="modulepreload" href="/js/config.js">
   <link rel="modulepreload" href="/js/display-details.js">
   <link rel="modulepreload" href="/js/dom.js">
@@ -107,6 +108,7 @@
             <button type="button" class="button" id="confirm-back">Back</button>
             <button type="submit" class="button button--primary" id="confirm-submit">Add to map</button>
           </div>
+          <p id="confirm-busy" class="busy-hint" role="status"></p>
         </form>
       </section>
 

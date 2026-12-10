@@ -236,6 +236,11 @@ submission), then Submit → `POST /api/displays`, followed by the photo uploads
   under the note, and nothing is saved, so the visitor can edit it and submit again. A held note doesn't
   stop the display: the toast says "Added! Your tree is on the map. Your note will appear after a quick
   check."
+- While the request runs, "Add to map" shows a turning wreath and says "Checking…" (with a note) or
+  "Adding…", and after 3 s a line under it says "Still checking your note — this can take a few seconds."
+  (`js/busy.js`, announced through a `role="status"` line). *Added 2026-12-09:* a note's first screening on
+  a fresh container takes about 7 s (§7.5), and a greyed-out button alone looked broken. With reduced
+  motion the wreath doesn't turn; the label still says what is happening.
 
 - If the place is already on the map this season, the note is added to it and the user is told ("Already on
   the map — your note was added").
@@ -265,7 +270,8 @@ depend on them.
     The owner CLI accepts that link in place of a place ID (§7.4).
   - Add note: a published note joins the list ("Mahalo! Your note was added."); a held one doesn't, and
     the toast says "Mahalo! Your note will appear after a quick check."; a rejected one stays in the box
-    with a message under it, so it can be edited (§7.5).
+    with a message under it, so it can be edited (§7.5). While it is checked, "Add note" shows the same
+    turning wreath, "Checking…" and the 3 s hint as the add sheet (§5.3).
 - **Summary:** the caption of the display's first approved photo, or, without one, the start of the first
   note (§7.2).
 - **Panel contents:** the address, fetched live from Google (`Place.fetchFields(['formattedAddress'])`) and
@@ -757,11 +763,11 @@ state in the API and the panel checking back, and the author waits either way.
   at effort `low`, with adaptive thinking left at its default display (the thinking text isn't returned,
   so there is nothing to log). Structured output `{decision, category, reasons[]}`:
   - `decision`: `approve`, `reject` or `review`;
-  - `category`: `fine`; `offensive` (hateful, harassing, sexual, violent or threatening); `spam` (ads and
-    promotions, links, phone numbers, email addresses); `personal` (details about private people beyond a
-    greeting, claims or complaints about the residents, and requests to take the home off the map);
-    `off_topic` (nothing to do with the display: questions to other visitors, politics, other chat); or
-    `unclear`;
+  - `category`: `fine`; `offensive` (hateful, harassing, sexual, violent or threatening, and any swearing);
+    `spam` (ads and promotions, links, phone numbers, email addresses); `personal` (details about private
+    people beyond a greeting, claims or complaints about the residents, and requests to take the home off
+    the map); `off_topic` (nothing to do with the display: questions to other visitors, politics, other
+    chat); or `unclear`;
   - `reasons`: up to 3 short phrases, for the owner.
 - **The prompt:**
   - The note goes in the user message inside `<note>` tags. The system prompt says it is text written by a
@@ -776,6 +782,11 @@ state in the API and the panel checking back, and the author waits either way.
   - *Decided 2026-12-09:* off-topic notes are rejected, not held. Holding them emailed the owner about
     notes they would delete anyway, while the author, told "Notes are about the lights", can rephrase.
     Claims about the residents moved from `off_topic` to `personal`, so they stay held.
+  - *Decided 2026-12-09:* swearing is rejected as `offensive`, even as praise, since the map is for
+    families: dev's first test note in `claude` mode, "These lights are the shit!!!", was approved because
+    the prompt only named hateful, harassing, sexual, violent or threatening content. The prompt now counts
+    disguised spellings (sh*t, f@ck) and "damn" and "hell" as swearing, but not "heck", "darn", "gosh",
+    Pidgin such as "buggah", or ordinary words that contain a swear word (cockatoo, assorted).
 - **Rules in code**, whatever Claude decided: an `approve` must be `fine`, and a `reject` must be
   `offensive`, `spam` or `off_topic`; any other pairing becomes `review`, with a reason naming the mismatch
   (`reject doesn't fit category personal`). So a removal request Claude marks `personal` can never be
@@ -783,7 +794,7 @@ state in the API and the panel checking back, and the author waits either way.
 - **Outcomes:**
   - approve → saved `visible`, as before M5.
   - reject → `422 note_rejected` with a general message ("This note can't be posted. Notes are about the
-    lights: no ads, links, contact details or offensive language."). Nothing is saved; with
+    lights: no ads, links, contact details, swearing or offensive language."). Nothing is saved; with
     `POST /api/displays` the display isn't created either. The request has already counted against the
     rate limit, so repeated tries are limited too.
   - review → saved `hidden` with its `screening` record (§8.1), and the response says it's held (§6). It

@@ -3,8 +3,9 @@
 // stored). The visitor's own uploads show in the panel, marked "Checking…", until they are approved.
 
 import { api, describeError, isNoteRejected } from './api.js';
+import { showBusy } from './busy.js';
 import { byId, el } from './dom.js';
-import { NOTE_ADDED, NOTE_HELD, notesLabel, photosLabel } from './format.js';
+import { NOTE_ADDED, NOTE_HELD, busyText, notesLabel, photosLabel } from './format.js';
 import { directionsUrl } from './links.js';
 import { log } from './log.js';
 import { PhotoError } from './photos.js';
@@ -530,6 +531,8 @@ export class DisplayDetailsView {
     // Why screening refused the note, under it, so it can be edited and sent again (PLAN 7.5).
     const rejected = el('p', { className: 'error', attrs: { id: 'note-error', role: 'alert' } });
     rejected.hidden = true;
+    // Says the note is still being checked if the answer is slow (busy.js).
+    const busyHint = el('p', { className: 'busy-hint', attrs: { role: 'status' } });
     input.setAttribute('aria-describedby', 'note-error');
     submit.disabled = true;
     input.addEventListener('input', () => {
@@ -542,11 +545,12 @@ export class DisplayDetailsView {
       el('label', { text: 'Add a note', attrs: { for: 'note-input' } }),
       input,
       el('div', { className: 'note-form__row' }, [counter, submit]),
+      busyHint,
       rejected,
     ]);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      void this.submitNote(display, { input, submit, rejected }, list);
+      void this.submitNote(display, { input, submit, rejected, busyHint }, list);
     });
     return form;
   }
@@ -554,11 +558,13 @@ export class DisplayDetailsView {
   /**
    * Send the note: a published one joins the list, a held one doesn't, and a rejected one stays in the box.
    * @param {DisplaySummary} display
-   * @param {{input: HTMLTextAreaElement, submit: HTMLButtonElement, rejected: HTMLElement}} form
+   * @param {{input: HTMLTextAreaElement, submit: HTMLButtonElement, rejected: HTMLElement,
+   *   busyHint: HTMLElement}} form
    * @param {HTMLUListElement} list
    */
-  async submitNote(display, { input, submit, rejected }, list) {
+  async submitNote(display, { input, submit, rejected, busyHint }, list) {
     submit.disabled = true;
+    const idle = showBusy(submit, busyHint, busyText(true));
     try {
       const result = await api.addNote(display.placeId, normalizeText(input.value));
       input.value = '';
@@ -583,6 +589,8 @@ export class DisplayDetailsView {
       }
       const { message, reference } = describeError(error, 'Could not add the note.');
       toast(message, { tone: 'error', reference });
+    } finally {
+      idle();
     }
   }
 
