@@ -1497,7 +1497,11 @@ an approval override, and each reports its tokens and cost.
   - [x] `scripts/screen-note-samples` (§7.5). Built 2026-12-09.
   - [x] Sample-notes run (§7.5), paid, with the owner's yes. Done 2026-12-09: 36 of 37, then 44, 43 and
     45 of 45 as the prompt was tightened, $0.025 in all (§7.5).
-  - [ ] Dev: `claude` mode, a test note through Workload Identity; then prod.
+  - [x] Dev: `claude` mode, a test note through Workload Identity. Done 2026-12-09, after the fixes for the
+    first note's timeout (§7.1): a container's first note took 6.7 s (5.3 s loading the SDK), later ones
+    about 1 s; swearing was refused with the new message, friendly notes were approved, and the wreath
+    showed while each was checked.
+  - [ ] Prod: `noteScreeningMode: claude` (set 2026-12-09), deployed, and a test note.
 
 ## 15. Open Questions & Decisions
 

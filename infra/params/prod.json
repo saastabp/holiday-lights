@@ -22,5 +22,5 @@
   "anthropicOrganizationId": "ed2c86df-c614-4b83-843f-98775e81283e",
   "anthropicServiceAccountId": "svac_01Pny4ZaKj4FwM464uAyJaLa",
   "anthropicApiFederationRuleId": "fdrl_015oDUgUGiZbVNiTkt4565ig",
-  "noteScreeningMode": "off"
+  "noteScreeningMode": "claude"
 }
