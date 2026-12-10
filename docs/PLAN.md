@@ -1501,7 +1501,10 @@ an approval override, and each reports its tokens and cost.
     first note's timeout (§7.1): a container's first note took 6.7 s (5.3 s loading the SDK), later ones
     about 1 s; swearing was refused with the new message, friendly notes were approved, and the wreath
     showed while each was checked.
-  - [ ] Prod: `noteScreeningMode: claude` (set 2026-12-09), deployed, and a test note.
+  - [x] Prod: `noteScreeningMode: claude`, deployed, and a test note. Done 2026-12-09: a new display's
+    note, the first in a fresh container, was approved in 7.0 s (5.2 s loading the SDK); later notes took
+    about 1 s, one refused as offensive with the new message and one approved; the display's photo was
+    screened and published in 2.2 s by the rebuilt processor.
 
 ## 15. Open Questions & Decisions
 
