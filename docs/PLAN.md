@@ -763,10 +763,10 @@ state in the API and the panel checking back, and the author waits either way.
   at effort `low`, with adaptive thinking left at its default display (the thinking text isn't returned,
   so there is nothing to log). Structured output `{decision, category, reasons[]}`:
   - `decision`: `approve`, `reject` or `review`;
-  - `category`: `fine`; `offensive` (hateful, harassing, sexual, violent or threatening, and any swearing);
-    `spam` (ads and promotions, links, phone numbers, email addresses); `personal` (details about private
-    people beyond a greeting, claims or complaints about the residents, and requests to take the home off
-    the map); `off_topic` (nothing to do with the display: questions to other visitors, politics, other
+  - `category`: `fine`; `offensive` (hateful, harassing, sexual, violent or threatening, insults and
+    name-calling, and any swearing); `spam` (ads and promotions, links, phone numbers, email addresses);
+    `personal` (details about private people beyond a greeting, claims or complaints about the residents
+    that don't insult them, and requests to take the home off the map); `off_topic` (nothing to do with the display: questions to other visitors, politics, other
     chat); or `unclear`;
   - `reasons`: up to 3 short phrases, for the owner.
 - **The prompt:**
@@ -824,8 +824,8 @@ state in the API and the panel checking back, and the author waits either way.
   timeout goes from 12 to 20 s.
 - **Credentials:** Workload Identity, as in §7.2, through the `api` role's own federation rule (§9).
   Start-up refuses the same overriding environment variables as the processor.
-- **Size and cost** *(measured in the test runs, 2026-12-09)*: about 1,170 input tokens (prompt, schema
-  and a note of ≤280 characters; 1,000 before the swearing and radio additions) and 60 output tokens a
+- **Size and cost** *(measured in the test runs, 2026-12-09)*: about 1,200 input tokens (prompt, schema
+  and a note of ≤280 characters; 1,000 before the swearing, radio and insult additions) and 60 output tokens a
   note, so about $0.15 per 1,000 notes on Haiku 5.5. A worst month at the cap (30,000 notes) is under $5,
   from the monthly credits (§9).
 - **Prompt injection:** the worst a note written to fool the screener can do is get itself published,
@@ -855,6 +855,10 @@ state in the API and the panel checking back, and the author waits either way.
     "These lights are as ugly as the people who live here. Losers.", held as `personal` (an insult to the
     residents) where runs 1 and 2 rejected it as `offensive`. Borderline notes can change from run to run;
     the clear cases haven't.
+  - *Run 4, 2026-12-09* (45 notes, $0.0068): 45 of 45, after the prompt said that insults and
+    name-calling, at the residents or anyone else, are `offensive`, and that only complaints about the
+    residents that don't insult them are `personal`. The run-3 miss came from the old wording ("complaints
+    that are not offensive"), which left Claude to decide whether calling people losers was offensive.
 - **Notes posted before M5** aren't screened; `scripts/moderate recent --days 30` lists them for a look by
   eye.
 - *Built 2026-12-09:*
@@ -1070,7 +1074,7 @@ Re-check the terms before each season.
       the credits. That's why Opus would run with a cap of 150, about $90 at worst.
     - measured in the side-by-side run (2026-12-08): about $0.25 per 1,000 photos on Haiku and $10 on Opus,
       so Haiku's worst month is about $4.
-    - notes, from M5 (§7.5), measured in the sample runs (2026-12-09): about 1,170 input and 60 output
+    - notes, from M5 (§7.5), measured in the sample runs (2026-12-09): about 1,200 input and 60 output
       tokens each on Haiku 5.5, about $0.15 per 1,000 notes; a worst month at the daily cap of 1,000
       (30,000 notes) is under $5.
 
@@ -1491,8 +1495,8 @@ an approval override, and each reports its tokens and cost.
   - [x] Frontend: the held and rejected messages in the add sheet and panel (§5.3, §5.4), the 20 s request
     timeout, the privacy note naming Anthropic for photos and notes. Built 2026-12-09.
   - [x] `scripts/screen-note-samples` (§7.5). Built 2026-12-09.
-  - [x] Sample-notes run (§7.5), paid, with the owner's yes. Done 2026-12-09: 36 of 37, then 44 and 43 of
-    45 after the prompt changes, $0.018 in all (§7.5).
+  - [x] Sample-notes run (§7.5), paid, with the owner's yes. Done 2026-12-09: 36 of 37, then 44, 43 and
+    45 of 45 as the prompt was tightened, $0.025 in all (§7.5).
   - [ ] Dev: `claude` mode, a test note through Workload Identity; then prod.
 
 ## 15. Open Questions & Decisions

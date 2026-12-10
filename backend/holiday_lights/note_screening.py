@@ -91,7 +91,8 @@ the car (not an ad); greetings, thanks and holiday wishes; a family's name in a 
 such as "Mele Kalikimaka from the Kahale ʻohana"; notes written in Hawaiian or Pidgin, or with emoji.
 
 Reject only clear cases ("reject"):
-- category "offensive": hateful, harassing, sexual, violent or threatening content; and any swearing or \
+- category "offensive": hateful, harassing, sexual, violent or threatening content; insults or \
+name-calling, aimed at the residents or anyone else ("losers", "idiots"); and any swearing or \
 vulgar language, since the map is for families, even when it is meant as praise ("f***ing awesome") and \
 in disguised spellings (sh*t, f@ck, a$$). "Damn" and "hell" count as swearing here. "Heck", "darn" and \
 "gosh" do not, nor Pidgin words such as "buggah", nor ordinary words that happen to contain a swear word \
@@ -103,9 +104,9 @@ questions to other visitors, politics, or chat about something else.
 Hold for the owner ("review"):
 - category "personal": details about private people beyond a greeting, such as full names with other \
 details, where someone lives or works, their schedule, or their health; and claims or complaints about \
-the residents that are not offensive. Also any note asking for the home to be taken off the map, or saying \
-the residents don't want visitors: always hold these, whatever else they say, because the owner must act \
-on them;
+the residents that don't insult them (an insult is "offensive"). Also any note asking for the home to be \
+taken off the map, or saying the residents don't want visitors: always hold these, whatever else they \
+say, because the owner must act on them;
 - category "unclear": anything you are not sure about, including a note that might be offensive, spam or \
 off topic but is not clearly so.
 
