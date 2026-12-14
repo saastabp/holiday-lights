@@ -1,9 +1,31 @@
 # Kauaʻi Holiday Lights
 
-A public, no-login map of holiday light displays on Kauaʻi at `kauaiholidaylights.com`, provided by
-360 Balanced Living. Static frontend + CloudFront + API Gateway HTTP API + Python Lambdas + DynamoDB + S3,
-deployed with CloudFormation. Photos and notes are screened by Claude through Workload Identity Federation
-(no API key).
+A free map of holiday light displays across Kauaʻi, for anyone planning a night out to see the lights. It
+works just as well on a phone as on a computer, and you don't need an account or an app: open the site, find
+trees near you and get directions. Anyone can add the display on their street.
+
+**[Try it out HERE!](https://kauaiholidaylights.com)**
+
+## Features
+
+- **Find displays on a night map.** Gold tree markers show this season's displays. Tap or click one to see
+  its photos and notes, and use the **Directions** button to go straight to Google Maps.
+- **Add a display in under a minute.** Type an address or cross streets (suggestions appear as you
+  type) or use your current location. Then you can add a short note and up to three photos.
+- **Share a display.** Each display has its own link, so you can send it to family and friends.
+- **Kept family-friendly.** Claude checks every note and photo before it goes public. Anyone can report
+  an entry, and the site owner can hide or delete anything.
+- **A fresh map each season.** Each holiday season starts with an empty map, and you can still view
+  earlier seasons from the info panel.
+- **Gives back.** The site is free. If you enjoy it, please think about donating to the
+  [Kauaʻi Independent Food Bank](https://www.kauaifoodbank.org/).
+
+Provided by [360 Balanced Living](https://360balancedliving.com).
+
+## How it's built
+
+Static frontend + CloudFront + API Gateway HTTP API + Python Lambdas + DynamoDB + S3, deployed with
+CloudFormation. Photos and notes are screened by Claude through Workload Identity Federation (no API key).
 
 The plan, and the source of truth for every decision, is [docs/PLAN.md](docs/PLAN.md). Project rules for
 contributors and agents are in [AGENTS.md](AGENTS.md).
