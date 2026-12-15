@@ -34,6 +34,9 @@ Tests run against moto (DynamoDB, Secrets Manager, SNS, SQS), a fake geocoder an
 (`tests/claude_fakes.py`); they never call AWS, Google or Anthropic. `tests/test_infra.py` checks that `infra/stack.yaml` and the code name the same routes, alarm metrics
 and handlers.
 
+To step through the API in PyCharm against dev, use `scripts/local_api.py`; see
+[docs/DEBUG.md](../docs/DEBUG.md).
+
 ## Dependencies
 
 `requirements.in` (runtime) and `requirements-dev.in` (tools) are the inputs; `scripts/lock-deps` compiles

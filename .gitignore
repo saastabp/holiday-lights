@@ -23,6 +23,8 @@ venv/
 .coverage.*
 htmlcov/
 *.egg-info/
+# PyCharm writes this when it runs the backend; the pins are in requirements*.txt
+backend/uv.lock
 
 # Node (tooling / tests)
 node_modules/

@@ -43,6 +43,7 @@ shared/     settings.json (region, limits, season rule) and test cases both test
 scripts/    setup-dev, check, package, deploy-infra, deploy-web, deploy, dev-config, smoke, moderate,
             compare-models, screen-note-samples
 docs/       PLAN.md (the source of truth), ARCHITECTURE.md (overview and AWS resource diagram),
+            DEBUG.md (stepping through the backend in PyCharm), postman/ (its Postman collection),
             diagrams/ (draw.io source with PNG and SVG exports)
 ```
 

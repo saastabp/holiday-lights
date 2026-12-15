@@ -504,6 +504,7 @@ backend/
   scripts/compare_models.py   side-by-side screening model run (§7.2)
   scripts/screen_note_samples.py   note screening run on labeled sample notes (§7.5)
   scripts/claude_runs.py   what those two paid runs share: prices, usage recording, the yes before paying
+  scripts/local_api.py  the API on the owner's machine against dev, for the debugger (docs/DEBUG.md)
   tests/
   requirements.txt      exact pins
   requirements-dev.txt

@@ -1,0 +1,179 @@
+{
+  "info": {
+    "name": "Holiday Lights API (local)",
+    "description": "One request per API route, for stepping through the backend in PyCharm. Start the \"Local API (dev)\" configuration first; see docs/DEBUG.md.\n\nThe local server uses dev's real data, so the POST requests write to dev.\n\n\"Geocode an address\" saves the first result as the placeId variable, which the later requests use.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8001" },
+    { "key": "placeId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "health"]
+        },
+        "description": "Writes nothing. Breakpoint: routes/health.py, health."
+      }
+    },
+    {
+      "name": "List displays",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Give the later requests a display to use, unless a geocode already chose a place.",
+              "const { displays } = pm.response.json();",
+              "if (displays && displays.length > 0 && !pm.collectionVariables.get('placeId')) {",
+              "  pm.collectionVariables.set('placeId', displays[0].placeId);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/displays",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "displays"],
+          "query": [
+            {
+              "key": "year",
+              "value": "2026",
+              "description": "A season; the current one if left out.",
+              "disabled": true
+            }
+          ]
+        },
+        "description": "Writes nothing. Breakpoint: routes/displays.py, list_displays."
+      }
+    },
+    {
+      "name": "Get one display",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/displays/{{placeId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "displays", "{{placeId}}"]
+        },
+        "description": "Writes nothing. Answers 404 if the place isn't on dev's map. Breakpoint: routes/displays.py, get_display."
+      }
+    },
+    {
+      "name": "Geocode an address",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const { candidates } = pm.response.json();",
+              "if (candidates && candidates.length > 0) {",
+              "  pm.collectionVariables.set('placeId', candidates[0].placeId);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"address\": \"4428 Rice St, Lihue, HI 96766\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/geocode",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "geocode"]
+        },
+        "description": "One real Google lookup; saves nothing but the rate limit count. The body can also be {\"placeId\": \"...\"} or {\"lat\": 21.97, \"lng\": -159.37}. Breakpoint: routes/geocode.py, geocode."
+      }
+    },
+    {
+      "name": "Add a display",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"placeId\": \"{{placeId}}\",\n  \"note\": \"Debugging from Postman\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/displays",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "displays"]
+        },
+        "description": "Puts a display on dev's map. The note is optional. Breakpoint: routes/displays.py, add_display."
+      }
+    },
+    {
+      "name": "Add a note",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"text\": \"Debugging from Postman\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/displays/{{placeId}}/notes",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "displays", "{{placeId}}", "notes"]
+        },
+        "description": "Saves a note on a dev display. Answers 202 when the note is held for review. Breakpoints: routes/displays.py, add_note; note_screening.py, screen."
+      }
+    },
+    {
+      "name": "Request photo upload targets",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"files\": [\n    { \"contentType\": \"image/jpeg\", \"size\": 200000 }\n  ]\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/displays/{{placeId}}/photos",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "displays", "{{placeId}}", "photos"]
+        },
+        "description": "Saves one pending photo per file, which expires in a day. Nothing is uploaded. Breakpoint: routes/photos.py, request_photo_uploads."
+      }
+    },
+    {
+      "name": "Report a display",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"placeId\": \"{{placeId}}\",\n  \"target\": { \"type\": \"display\" },\n  \"reason\": \"other\",\n  \"details\": \"Debugging from Postman\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/reports",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "reports"]
+        },
+        "description": "Saves a report on dev and emails the owner. Breakpoint: routes/reports.py, create_report."
+      }
+    }
+  ]
+}
