@@ -336,6 +336,13 @@ depend on them.
   tree; `theme-color` `#1B4332`.
 - Fonts: Lato 400/700 for body text and Playfair Display for headings, self-hosted woff2 (OFL licence).
 - Logos copied from `ghl/assets/images/logos/` into `frontend/images/`.
+- Link previews (Facebook and others) come from the `og:` tags in `index.html`. The image,
+  `images/share-preview-2026-12.png`, is a 1200 × 630 screenshot of the site at island zoom, with no display
+  open, so no address shows; Google's logo and map credit stay visible in it.
+  - Facebook caches the image by URL, so a new image gets a new file name, and the `og:image` tag changes with
+    it. After the deploy, "Scrape Again" in Facebook's Sharing Debugger refreshes the preview.
+  - There is no `og:url`: set to the home page, it could make links to one display (`?d=`, §5.4) count as the
+    home page. The debugger's warning about it can be ignored.
 
 ### 5.7 Files
 
